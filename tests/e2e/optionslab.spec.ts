@@ -2,7 +2,10 @@ import { readFile } from 'node:fs/promises';
 
 import { expect, test, type Page } from '@playwright/test';
 
-const baseUrl = 'http://127.0.0.1:4173';
+import { normalizeBasePath } from '../../config/base-path';
+
+const origin = 'http://127.0.0.1:4173';
+const basePath = normalizeBasePath(process.env.BASE_PATH);
 
 async function createSandboxExperiment(page: Page, name: string) {
   await page
@@ -25,12 +28,12 @@ test('persists a partial close, expiration, and independent experiment state', a
   const externalRequests: string[] = [];
   page.on('request', (request) => {
     const url = new URL(request.url());
-    if (url.protocol.startsWith('http') && url.origin !== baseUrl) {
+    if (url.protocol.startsWith('http') && url.origin !== origin) {
       externalRequests.push(request.url());
     }
   });
 
-  await page.goto('/optionslab/');
+  await page.goto(basePath);
   await expect(
     page.getByRole('heading', { name: 'Start an experiment' }),
   ).toBeVisible();
@@ -96,11 +99,11 @@ async function createSandboxExperimentFromOpenDialog(page: Page, name: string) {
   await expect(dialog).toBeHidden();
 }
 
-test('exports, previews, atomically replaces, and reloads offline under the repository base path', async ({
+test('exports, previews, atomically replaces, and reloads offline under the Pages base path', async ({
   page,
   context,
 }) => {
-  await page.goto('/optionslab/');
+  await page.goto(basePath);
   await createSandboxExperiment(page, 'Backup source');
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
 
@@ -143,15 +146,17 @@ test('exports, previews, atomically replaces, and reloads offline under the repo
     page.getByLabel('Active portfolio').locator('option:checked'),
   ).toHaveText('Backup source');
 
-  const manifestResponse = await page.request.get('/optionslab/manifest.webmanifest');
+  const manifestResponse = await page.request.get(`${basePath}manifest.webmanifest`);
   expect(manifestResponse.ok()).toBe(true);
   const manifest = (await manifestResponse.json()) as {
+    id: string;
     start_url: string;
     scope: string;
     icons: Array<{ src: string; sizes: string; type: string }>;
   };
-  expect(manifest.start_url).toBe('/optionslab/');
-  expect(manifest.scope).toBe('/optionslab/');
+  expect(manifest.id).toBe(basePath);
+  expect(manifest.start_url).toBe(basePath);
+  expect(manifest.scope).toBe(basePath);
   expect(manifest.icons).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -167,7 +172,7 @@ test('exports, previews, atomically replaces, and reloads offline under the repo
     ]),
   );
   for (const icon of ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png']) {
-    const iconResponse = await page.request.get(`/optionslab/${icon}`);
+    const iconResponse = await page.request.get(`${basePath}${icon}`);
     expect(iconResponse.ok()).toBe(true);
     expect(iconResponse.headers()['content-type']).toContain('image/png');
   }

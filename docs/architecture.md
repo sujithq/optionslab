@@ -80,9 +80,13 @@ stores, rebuilds positions, and rolls back every change on error.
 
 ## Deployment and offline model
 
-Vite receives `BASE_PATH=/optionslab/` in the Pages workflow. `HashRouter` keeps
-routes in the fragment, and vite-plugin-pwa emits a manifest and Workbox service
-worker relative to that base. The manifest advertises 192×192 and 512×512 PNG
+The Pages workflow receives the effective `base_path` from
+`actions/configure-pages`, normalizes it, and passes the same `BASE_PATH` to the
+Vite/PWA build and production E2E preview. A configured CNAME resolves to `/`;
+standard repository Pages resolves to `/optionslab/`. `HashRouter` keeps routes
+in the fragment, and vite-plugin-pwa emits a manifest and Workbox service worker
+relative to that base. A build verification step rejects drift between the Pages
+output and generated URLs. The manifest advertises 192×192 and 512×512 PNG
 icons, with a separate 180×180 Apple touch icon. The generated shell is cached,
 while IndexedDB remains outside service-worker storage and is preserved across
 app updates.
