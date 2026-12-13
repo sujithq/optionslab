@@ -9,6 +9,12 @@ deterministic local simulated and manual providers. The manual provider reads
 only portfolio-local values entered by the user; it never calls a market API or
 verifies an observation.
 
+A separate [yfinance suggestion adapter](../yfinance.md) reads bundled historical
+examples or a user-selected local snapshot. It supplies editable form defaults,
+not valuation quotes. Only the user's confirmed fields enter the manual provider
+as an ordinary `user-observation`; no snapshot or live-provider state is persisted.
+The optional Python exporter runs outside the app, never during build or startup.
+
 ## Rationale
 
 The boundary separates quotes from trading and analytics without prematurely
