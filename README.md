@@ -66,6 +66,13 @@ observed stock's ticker, name, currency, price, model-volatility assumption, and
 as-of date. A ticker can be added only once per portfolio, and its currency must
 match the portfolio. Observations do not undergo FX conversion.
 
+For an editable starting point, choose **Data source → yfinance ticker suggestion
+(offline)**. Select a ticker and choose **Use suggestion** to fill in its name,
+price, currency, and observation date. Change any field (including the ticker)
+before choosing **Add observed stock**. The picker includes dated historical
+examples; it does not look up today's price. You can also [prepare a snapshot
+with your own tickers](docs/yfinance.md).
+
 New observations append to history; they do not overwrite earlier entries.
 Their date cannot be later than the portfolio simulation date or earlier than
 the latest recorded observation. A valuation uses the latest observation on or

@@ -35,6 +35,7 @@ import { compareMarketQuotes } from '../../domain/market/quotes';
 import { formatMoney, minorUnitsToDecimal, parseMinorUnits } from '../../domain/money';
 import type { Currency, Underlying, UnderlyingSource } from '../../domain/models';
 import { latestQuoteMap } from '../../lib/portfolio-view';
+import { YfinanceTickerPicker } from './YfinanceTickerPicker';
 
 function AddUnderlyingDialog({
   view,
@@ -46,7 +47,7 @@ function AddUnderlyingDialog({
   onClose: () => void;
 }) {
   const { addUnderlying, addManualUnderlying, busy } = useAppStore();
-  const [source, setSource] = useState<UnderlyingSource>('manual');
+  const [source, setSource] = useState<UnderlyingSource | 'yfinance'>('manual');
   const [symbol, setSymbol] = useState('');
   const [name, setName] = useState('');
   const [price, setPrice] = useState('100.00');
@@ -55,6 +56,31 @@ function AddUnderlyingDialog({
   const [asOfDate, setAsOfDate] = useState(view.portfolio.simulationDate);
   const [error, setError] = useState<string | null>(null);
   const currencyMismatch = source === 'manual' && currency !== view.portfolio.currency;
+
+  if (source === 'yfinance') {
+    return (
+      <Dialog
+        open={open}
+        onClose={onClose}
+        title="Choose a yfinance ticker"
+        description="Use a dated, offline price suggestion. You can edit every field before adding the stock."
+      >
+        <YfinanceTickerPicker
+          view={view}
+          onBack={() => setSource('manual')}
+          onChoose={(suggestion) => {
+            setSymbol(suggestion.symbol);
+            setName(suggestion.name);
+            setCurrency(suggestion.currency);
+            setPrice(suggestion.price);
+            setAsOfDate(suggestion.asOfDate);
+            setError(null);
+            setSource('manual');
+          }}
+        />
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog
@@ -128,12 +154,13 @@ function AddUnderlyingDialog({
             value={source}
             onChange={(event) => {
               const value = event.target.value;
-              if (value === 'simulated' || value === 'manual') {
+              if (value === 'simulated' || value === 'manual' || value === 'yfinance') {
                 setSource(value);
               }
             }}
           >
             <option value="manual">User-entered stock observation</option>
+            <option value="yfinance">yfinance ticker suggestion (offline)</option>
             <option value="simulated">Fictional simulated asset</option>
           </Select>
         </Field>

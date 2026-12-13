@@ -110,7 +110,7 @@ test('uses isolated manual USD stock observations in theoretical option trades',
   await page.getByRole('link', { name: 'Market', exact: true }).click();
   await page.getByRole('button', { name: 'Add asset' }).click();
   const addDialog = page.getByRole('dialog', { name: 'Add an observed stock' });
-  await addDialog.getByLabel('Ticker').fill('AAPL');
+  await addDialog.getByLabel('Ticker', { exact: true }).fill('AAPL');
   await addDialog.getByLabel('Company name').fill('Apple Inc.');
   await addDialog.getByLabel('Price (USD)').fill('180.00');
   await addDialog.getByRole('button', { name: 'Add observed stock' }).click();
@@ -160,6 +160,70 @@ test('uses isolated manual USD stock observations in theoretical option trades',
     page.getByLabel('Underlying').locator('option[value="AAPL"]'),
   ).toHaveCount(1);
   expect(externalRequests).toEqual([]);
+});
+
+test('reviews a yfinance ticker offline and saves only the edited observation', async ({
+  page,
+  context,
+}) => {
+  await page.goto(basePath);
+  await createSandboxExperiment(page, 'Ticker suggestions', 'EUR');
+  await page.getByRole('link', { name: 'Market', exact: true }).click();
+  await page.getByRole('button', { name: 'Add asset' }).click();
+  await context.setOffline(true);
+  const form = page.getByRole('dialog', { name: 'Add an observed stock' });
+  const picker = page.getByRole('dialog', { name: 'Choose a yfinance ticker' });
+  await form.getByLabel('Data source').selectOption('yfinance');
+  await picker.getByLabel('Suggested ticker').selectOption('IBE.MC');
+  await picker.getByRole('button', { name: 'Use suggestion' }).click();
+  await expect(form.getByLabel('Company name')).toHaveValue('Iberdrola');
+  await expect(form.getByLabel('Price (EUR)')).toHaveValue('12.62');
+  await expect(form.getByLabel('Observation date')).toHaveValue('2024-08-22');
+
+  await form.getByLabel('Data source').selectOption('yfinance');
+  const row = {
+    symbol: 'SAP.DE',
+    name: 'SAP',
+    price: '180.50',
+    currency: 'EUR',
+    asOfDate: '2024-04-02',
+  };
+  await picker.getByLabel('Load your yfinance snapshot').setInputFiles({
+    name: 'tickers.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify([
+        row,
+        { ...row, symbol: 'MSFT', currency: 'USD' },
+        { ...row, symbol: 'FUTURE', asOfDate: '2999-01-01' },
+        { ...row, symbol: 'TECH' },
+      ]),
+    ),
+  });
+  const select = picker.getByLabel('Suggested ticker');
+  await select.selectOption('SAP.DE');
+  await expect(select.locator('option')).toHaveCount(2);
+  await picker.getByRole('button', { name: 'Use suggestion' }).click();
+  await expect(form.getByLabel('Price (EUR)')).toHaveValue('180.50');
+  await form.getByLabel('Ticker', { exact: true }).fill('CUSTOM');
+  await form.getByLabel('Company name').fill('Edited stock');
+  await form.getByLabel('Price (EUR)').fill('181.25');
+  await form.getByLabel('Observation date').fill('2024-04-03');
+  await form.getByRole('button', { name: 'Add observed stock' }).click();
+  await expect(form).toBeHidden();
+
+  const underlying = page.getByRole('combobox', { name: /^Underlying/ });
+  await expect(
+    underlying.locator('option[value="IBE.MC"], option[value="SAP.DE"]'),
+  ).toHaveCount(0);
+  await underlying.selectOption('CUSTOM');
+  await expect(page.getByRole('textbox', { name: 'Company name' })).toHaveValue(
+    'Edited stock',
+  );
+  await expect(page.getByLabel('Observed price (EUR)')).toHaveValue('181.25');
+  await expect(
+    page.getByText(/User-entered EUR observation as of 2024-04-03/),
+  ).toBeVisible();
 });
 
 async function createSandboxExperimentFromOpenDialog(
