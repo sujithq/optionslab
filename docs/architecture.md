@@ -8,6 +8,8 @@ flowchart TD
   APP --> DOMAIN[Pure domain]
   APP --> DB[Dexie repositories]
   APP --> BACKUP[Validated backup service]
+  APP --> MARKET[Local market providers]
+  MARKET --> DB
   DB --> IDB[(IndexedDB)]
   BACKUP --> DB
   UI --> PWA[Vite PWA shell]
@@ -27,6 +29,8 @@ adapters persist that state. No layer makes a runtime network request.
 5. Every portfolio-scoped write includes `portfolioId`; cross-portfolio mutation
    is rejected at the domain or repository boundary.
 6. Money in persisted/domain transactions is integer minor currency units.
+7. User-entered observation data is never fetched, verified, or FX-converted by
+   an infrastructure provider.
 
 ## Runtime state
 
@@ -49,6 +53,19 @@ portfolios. Calculation errors and storage failures remain visible to the user.
 4. Atomically append a `BUY_TO_OPEN` transaction, add or replace the position
    projection, and advance the per-portfolio sequence number.
 5. Refresh only that portfolio's projections.
+
+### Manual stock observation
+
+1. Validate the active portfolio, normalized ticker, positive integer price,
+   currency match, model-volatility range, and as-of date.
+2. Reject dates after simulation time or earlier than the latest observation;
+   initial observations may predate the portfolio start date.
+3. Atomically add the `user-observation` quote, update the underlying metadata,
+   and mark local data changed.
+4. Select the current quote by as-of date, entry timestamp, and quote ID. Future
+   time advancement does not generate random prices for manual underlyings.
+5. Derive option values with Black-Scholes while retaining the underlying
+   observation's date, currency, and provenance in the UI.
 
 ### Sell, exercise, and expiration
 

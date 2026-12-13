@@ -181,15 +181,16 @@ export function AnalyticsPage() {
   const stats = [
     {
       label: 'Total P&L',
-      value: formatSignedMoney(metrics.totalPnlCents),
+      value: formatSignedMoney(metrics.totalPnlCents, view.portfolio.currency),
       detail: `${metrics.returnPercent.toFixed(2)}% cumulative return`,
       icon: Activity,
     },
     {
       label: 'Realized / unrealized',
-      value: `${formatSignedMoney(metrics.realizedPnlCents)} / ${formatSignedMoney(
-        metrics.unrealizedPnlCents,
-      )}`,
+      value: `${formatSignedMoney(
+        metrics.realizedPnlCents,
+        view.portfolio.currency,
+      )} / ${formatSignedMoney(metrics.unrealizedPnlCents, view.portfolio.currency)}`,
       detail: 'Closed gains and current mark-to-model',
       icon: Scale,
     },
@@ -239,7 +240,11 @@ export function AnalyticsPage() {
               <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
               <XAxis dataKey="date" tick={{ fill: 'var(--muted)', fontSize: 11 }} />
               <YAxis tick={{ fill: 'var(--muted)', fontSize: 11 }} />
-              <Tooltip formatter={(value) => `EUR ${Number(value ?? 0).toFixed(2)}`} />
+              <Tooltip
+                formatter={(value) =>
+                  `${view.portfolio.currency} ${Number(value ?? 0).toFixed(2)}`
+                }
+              />
               <Line
                 type="monotone"
                 dataKey="portfolio"
@@ -302,16 +307,28 @@ export function AnalyticsPage() {
           />
           <dl className="grid gap-3 sm:grid-cols-2">
             {[
-              ['Premiums paid', formatMoney(view.projection.paidPremiumCents)],
+              [
+                'Premiums paid',
+                formatMoney(view.projection.paidPremiumCents, view.portfolio.currency),
+              ],
               [
                 'Premiums recovered',
-                formatMoney(view.projection.recoveredPremiumCents),
+                formatMoney(
+                  view.projection.recoveredPremiumCents,
+                  view.portfolio.currency,
+                ),
               ],
               ['Profitable trades', String(summary.profitable)],
               ['Losing trades', String(summary.losing)],
               ['Expired worthless', String(summary.expiredWorthless)],
-              ['Average gain', formatSignedMoney(summary.averageGainCents)],
-              ['Average loss', formatSignedMoney(summary.averageLossCents)],
+              [
+                'Average gain',
+                formatSignedMoney(summary.averageGainCents, view.portfolio.currency),
+              ],
+              [
+                'Average loss',
+                formatSignedMoney(summary.averageLossCents, view.portfolio.currency),
+              ],
               ['Average holding', `${averageHoldingDays.toFixed(1)} days`],
             ].map(([label, value]) => (
               <div key={label} className="rounded-xl bg-[var(--surface-2)] p-3">
@@ -337,7 +354,9 @@ export function AnalyticsPage() {
                 <YAxis tick={{ fill: 'var(--muted)', fontSize: 11 }} />
                 <ReferenceLine y={0} stroke="var(--muted)" />
                 <Tooltip
-                  formatter={(value) => `EUR ${Number(value ?? 0).toFixed(2)}`}
+                  formatter={(value) =>
+                    `${view.portfolio.currency} ${Number(value ?? 0).toFixed(2)}`
+                  }
                 />
                 <Bar dataKey="pnl" fill="#0f766e" name="Realized P&L" />
               </BarChart>
@@ -358,7 +377,9 @@ export function AnalyticsPage() {
                 <YAxis tick={{ fill: 'var(--muted)', fontSize: 11 }} />
                 <ReferenceLine y={0} stroke="var(--muted)" />
                 <Tooltip
-                  formatter={(value) => `EUR ${Number(value ?? 0).toFixed(2)}`}
+                  formatter={(value) =>
+                    `${view.portfolio.currency} ${Number(value ?? 0).toFixed(2)}`
+                  }
                 />
                 <Bar dataKey="pnl" fill="#d97706" name="Realized P&L" />
               </BarChart>
@@ -377,9 +398,11 @@ export function AnalyticsPage() {
             <h2 className="font-bold">Weekly learning summary</h2>
             <p className="mt-1 text-sm leading-6 text-[var(--muted)]">
               The latest week changed account value by{' '}
-              <strong>{formatSignedMoney(weeklyChange)}</strong>. Review expiring
-              positions and compare the result with your journal assumptions rather than
-              a single green or red outcome.
+              <strong>
+                {formatSignedMoney(weeklyChange, view.portfolio.currency)}
+              </strong>
+              . Review expiring positions and compare the result with your journal
+              assumptions rather than a single green or red outcome.
             </p>
           </div>
         </Card>
@@ -410,7 +433,13 @@ export function AnalyticsPage() {
               </p>
               <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 {[
-                  ['Ending value', formatMoney(completedReport.endingValueCents)],
+                  [
+                    'Ending value',
+                    formatMoney(
+                      completedReport.endingValueCents,
+                      view.portfolio.currency,
+                    ),
+                  ],
                   ['Portfolio return', `${completedReport.returnPercent.toFixed(2)}%`],
                   [
                     'Benchmark return',

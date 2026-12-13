@@ -14,6 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 
 import { useAppStore } from '../../app/store';
 import { CreatePortfolioDialog } from '../../components/CreatePortfolioDialog';
@@ -130,7 +131,7 @@ function PricingDefaultsForm() {
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-[var(--muted)]">
-          ACT/365 and EUR are fixed for the MVP.
+          ACT/365 is fixed. Portfolio currency is selected per experiment.
         </p>
         <Button type="submit" size="sm" disabled={busy}>
           Save pricing defaults
@@ -364,7 +365,10 @@ export function SettingsPage() {
                         <p className="font-bold">{portfolio.name}</p>
                         <p className="mt-1 text-xs text-[var(--muted)]">
                           {portfolio.timeMode} · {portfolio.simulationDate} ·{' '}
-                          {formatMoney(portfolio.startingCapitalCents)}
+                          {formatMoney(
+                            portfolio.startingCapitalCents,
+                            portfolio.currency,
+                          )}
                         </p>
                       </div>
                       <span className="rounded-full bg-[var(--surface-2)] px-2 py-1 text-xs font-bold uppercase">
@@ -531,12 +535,20 @@ export function SettingsPage() {
         <Card>
           <CardHeading
             title="Default pricing assumptions"
-            description="These values are copied to new experiments; existing portfolios remain isolated."
+            description="These values are copied to new experiments; existing portfolios and observations remain isolated."
+            action={
+              <Link to="/market">
+                <Button size="sm" variant="secondary">
+                  Manage market data
+                </Button>
+              </Link>
+            }
           />
           <PricingDefaultsForm />
           <div className="mt-4 rounded-xl bg-[var(--surface-2)] p-3 text-sm">
-            <span className="text-[var(--muted)]">Default currency</span>{' '}
-            <strong>EUR</strong> — only long calls and long puts are supported.
+            <span className="text-[var(--muted)]">Currency model</span>{' '}
+            <strong>EUR by default; USD supported</strong> — each portfolio has one
+            currency, and manual quotes must match it. No FX conversion is applied.
           </div>
         </Card>
 
@@ -588,7 +600,8 @@ export function SettingsPage() {
             <h2 className="mt-3 font-bold">Export current database</h2>
             <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
               Creates a consistent snapshot of every portfolio, transaction, quote,
-              simulation state, journal, snapshot, and setting.
+              simulation state, journal, snapshot, setting, and manual-observation
+              provenance.
             </p>
             <Button className="mt-4" disabled={busy} onClick={exportCurrent}>
               <FileJson className="h-4 w-4" aria-hidden="true" />

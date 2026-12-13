@@ -7,8 +7,9 @@
    buy, sell, exercise, expiration, scenarios A-E.
 3. **Persistence**: Dexie migrations, atomic services, isolated projections,
    validated backup/import, rollback and storage status.
-4. **Experiments**: multiple portfolio lifecycle, calendar/sandbox clocks,
-   portfolio-local seeded markets, snapshots, and journal.
+4. **Experiments**: multiple EUR/USD portfolio lifecycles, calendar/sandbox
+   clocks, portfolio-local seeded markets, append-only user observations,
+   snapshots, and journal.
 5. **Experience**: responsive Dashboard, Trade, Option Chain, Portfolio, Market,
    Journal, Analytics, Settings, education, and accessible themes.
 6. **Quality**: local analytics/report, offline E2E, review, and release docs.
@@ -18,10 +19,14 @@
 - European-style educational cash settlement.
 - ACT/365 calendar-day simulation with injected deterministic clocks.
 - No commissions, taxes, bid/ask spread, slippage, or assignment mechanics.
-- Manual or model-derived premiums, never real exchange quotes.
+- Manual or model-derived premiums, never real exchange option quotes.
 - Fictional portfolio-local underlyings and a deterministic seeded GBM model.
+- Optional user-entered stock observations, retained with as-of date,
+  currency, volatility, and provenance but never fetched or independently
+  verified.
 - TECH full-cash buy-and-hold as the default benchmark.
-- One JSON schema version and full-database replacement imports.
+- Versioned JSON backups with v0/v1-to-v2 migration and full-database
+  replacement imports.
 - Functional PWA quality is tested in Chromium; iOS installation is manually
   verified where a device is available.
 
@@ -30,7 +35,8 @@
 The following have extension points in types and provider interfaces but are not
 implemented in the MVP:
 
-- actual or historical market data and real option chains
+- external current or historical market-data feeds, quote verification, FX, and
+  real option chains
 - accounts, cloud synchronization, telemetry, or remote notifications
 - short positions, margin, naked writing, multi-leg strategies, covered calls,
   and cash-secured puts

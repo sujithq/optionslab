@@ -4,6 +4,7 @@ import {
   DEFAULT_UNDERLYINGS,
   MAX_CONTRACT_MULTIPLIER,
   MAX_SAFE_MINOR_UNITS,
+  isSupportedCurrency,
 } from '../constants';
 import { addCalendarMonths, parseIsoDate } from '../dates';
 import { ValidationError } from '../errors';
@@ -69,6 +70,9 @@ export function createExperiment(input: CreateExperimentInput): CreatedExperimen
   ) {
     throw new ValidationError('Pricing assumptions are invalid.');
   }
+  if (!isSupportedCurrency(defaults.currency)) {
+    throw new ValidationError('Portfolio currency is not supported.');
+  }
   if (
     !Number.isSafeInteger(defaults.startingCapitalCents) ||
     defaults.startingCapitalCents <= 0 ||
@@ -109,6 +113,8 @@ export function createExperiment(input: CreateExperimentInput): CreatedExperimen
     portfolioId: input.id,
     symbol: underlying.symbol,
     name: underlying.name,
+    source: 'simulated',
+    currency: portfolio.currency,
     startingPriceCents: underlying.priceCents,
     annualVolatility: underlying.annualVolatility,
     isBenchmark: underlying.symbol === portfolio.benchmarkSymbol,
@@ -120,9 +126,11 @@ export function createExperiment(input: CreateExperimentInput): CreatedExperimen
     symbol: underlying.symbol,
     date: input.startDate,
     timestamp: input.timestamp,
+    currency: portfolio.currency,
     priceCents: underlying.startingPriceCents,
     annualVolatility: underlying.annualVolatility,
     source: 'simulated',
+    provenance: 'local-simulation',
   }));
 
   return {

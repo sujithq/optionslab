@@ -26,7 +26,11 @@ import {
   minorUnitsToDecimal,
 } from '../../domain/money';
 import type { LedgerTransaction } from '../../domain/models';
-import { latestPriceMap, latestVolatilityMap } from '../../lib/portfolio-view';
+import {
+  latestPriceMap,
+  latestVolatilityMap,
+  manualObservationQuoteMap,
+} from '../../lib/portfolio-view';
 
 function transactionLabel(transaction: LedgerTransaction): string {
   switch (transaction.type) {
@@ -95,7 +99,7 @@ export function DashboardPage() {
         />
         <EmptyState
           title="Your workspace is ready"
-          description="The first experiment starts with EUR 10,000 and a three-calendar-month horizon. Calendar and sandbox modes remain independent."
+          description="The first experiment defaults to EUR 10,000, with EUR or USD selected per experiment and a three-calendar-month horizon."
           action={
             <Button onClick={() => setCreateOpen(true)}>
               Create the first experiment
@@ -113,6 +117,7 @@ export function DashboardPage() {
     latestPriceMap(view),
     latestVolatilityMap(view),
   );
+  const manualQuotes = manualObservationQuoteMap(view);
   const totalDays = Math.max(
     1,
     daysBetween(view.portfolio.startDate, view.portfolio.endDate),
@@ -159,7 +164,11 @@ export function DashboardPage() {
       <PageHeader
         eyebrow={`${view.portfolio.timeMode} experiment`}
         title={view.portfolio.name}
-        description={`Simulation day ${view.portfolio.simulationDate}. Review what changed, then decide whether to buy, sell, hold, or journal.`}
+        description={`Simulation day ${view.portfolio.simulationDate} · ${view.portfolio.currency}. ${
+          manualQuotes.size > 0
+            ? 'At least one valuation uses user-entered stock observations that are not live or verified.'
+            : 'All current underlyings use the fictional local simulation.'
+        }`}
         action={
           <Link to="/trade">
             <Button>
@@ -169,28 +178,46 @@ export function DashboardPage() {
           </Link>
         }
       />
+      {manualQuotes.size > 0 ? (
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+          Manual stock inputs:{' '}
+          {[...manualQuotes].map(([underlyingSymbol, quote]) => (
+            <span key={underlyingSymbol} className="font-semibold">
+              {underlyingSymbol} as of {quote.date}
+              {underlyingSymbol === [...manualQuotes.keys()].at(-1) ? '' : ' · '}
+            </span>
+          ))}
+          . Option premiums remain theoretical model values.
+        </div>
+      ) : null}
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <DashboardStat
           label="Portfolio value"
-          value={formatMoney(metrics.accountValueCents)}
-          detail={`${formatSignedMoney(changeSincePrevious)} since previous snapshot`}
+          value={formatMoney(metrics.accountValueCents, view.portfolio.currency)}
+          detail={`${formatSignedMoney(
+            changeSincePrevious,
+            view.portfolio.currency,
+          )} since previous snapshot`}
         />
         <DashboardStat
           label="Available cash"
-          value={formatMoney(metrics.cashCents)}
-          detail={`${formatMoney(metrics.investedPremiumCents)} remaining cost basis`}
+          value={formatMoney(metrics.cashCents, view.portfolio.currency)}
+          detail={`${formatMoney(
+            metrics.investedPremiumCents,
+            view.portfolio.currency,
+          )} remaining cost basis`}
         />
         <DashboardStat
           label="Options market value"
-          value={formatMoney(metrics.optionsMarketValueCents)}
+          value={formatMoney(metrics.optionsMarketValueCents, view.portfolio.currency)}
           detail={`${metrics.openContracts} open contract${
             metrics.openContracts === 1 ? '' : 's'
           }`}
         />
         <DashboardStat
           label="Total profit and loss"
-          value={formatSignedMoney(metrics.totalPnlCents)}
+          value={formatSignedMoney(metrics.totalPnlCents, view.portfolio.currency)}
           detail={`${metrics.returnPercent >= 0 ? '+' : ''}${metrics.returnPercent.toFixed(
             2,
           )}% return`}
@@ -217,7 +244,9 @@ export function DashboardPage() {
                 <XAxis dataKey="date" tick={{ fill: 'var(--muted)', fontSize: 11 }} />
                 <YAxis tick={{ fill: 'var(--muted)', fontSize: 11 }} width={52} />
                 <Tooltip
-                  formatter={(value) => `EUR ${Number(value ?? 0).toFixed(2)}`}
+                  formatter={(value) =>
+                    `${view.portfolio.currency} ${Number(value ?? 0).toFixed(2)}`
+                  }
                 />
                 <Area
                   type="monotone"
@@ -267,13 +296,16 @@ export function DashboardPage() {
               <div className="rounded-xl bg-[var(--surface-2)] p-3">
                 <p className="text-xs text-[var(--muted)]">Realized P&amp;L</p>
                 <p className="mt-1 font-bold">
-                  {formatSignedMoney(metrics.realizedPnlCents)}
+                  {formatSignedMoney(metrics.realizedPnlCents, view.portfolio.currency)}
                 </p>
               </div>
               <div className="rounded-xl bg-[var(--surface-2)] p-3">
                 <p className="text-xs text-[var(--muted)]">Unrealized P&amp;L</p>
                 <p className="mt-1 font-bold">
-                  {formatSignedMoney(metrics.unrealizedPnlCents)}
+                  {formatSignedMoney(
+                    metrics.unrealizedPnlCents,
+                    view.portfolio.currency,
+                  )}
                 </p>
               </div>
             </div>
@@ -319,7 +351,11 @@ export function DashboardPage() {
                       {valuation.position.contract.optionType}
                     </p>
                     <p className="text-xs text-[var(--muted)]">
-                      Strike {formatMoney(valuation.position.contract.strikeCents)}
+                      Strike{' '}
+                      {formatMoney(
+                        valuation.position.contract.strikeCents,
+                        view.portfolio.currency,
+                      )}
                       {' · '}
                       {valuation.position.openQuantity} contract
                       {valuation.position.openQuantity === 1 ? '' : 's'}
@@ -376,7 +412,10 @@ export function DashboardPage() {
                         : 'text-rose-600'
                     }`}
                   >
-                    {formatSignedMoney(transaction.cashMovementCents)}
+                    {formatSignedMoney(
+                      transaction.cashMovementCents,
+                      view.portfolio.currency,
+                    )}
                   </span>
                 </div>
               ))}

@@ -60,7 +60,8 @@ function assertMatchingContracts(left: OptionContract, right: OptionContract): v
     left.optionType !== right.optionType ||
     left.strikeCents !== right.strikeCents ||
     left.expirationDate !== right.expirationDate ||
-    left.multiplier !== right.multiplier
+    left.multiplier !== right.multiplier ||
+    left.currency !== right.currency
   ) {
     throw new FinancialInvariantError(
       `Contract ${left.id} changed terms after an earlier ledger entry.`,
@@ -97,6 +98,11 @@ function validateTransactionShape(transaction: LedgerTransaction): void {
   }
 
   assertOptionContract(transaction.contract);
+  if (transaction.currency !== transaction.contract.currency) {
+    throw new ValidationError(
+      'Transaction currency must match the option contract currency.',
+    );
+  }
   assertSafeMinorUnits(
     transaction.premiumPerShareCents,
     'transaction premium per share',

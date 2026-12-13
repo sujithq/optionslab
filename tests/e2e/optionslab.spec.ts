@@ -7,7 +7,11 @@ import { normalizeBasePath } from '../../config/base-path';
 const origin = 'http://127.0.0.1:4173';
 const basePath = normalizeBasePath(process.env.BASE_PATH);
 
-async function createSandboxExperiment(page: Page, name: string) {
+async function createSandboxExperiment(
+  page: Page,
+  name: string,
+  currency: 'EUR' | 'USD' = 'EUR',
+) {
   await page
     .getByRole('button', { name: /New experiment|Create the first experiment/ })
     .first()
@@ -17,6 +21,7 @@ async function createSandboxExperiment(page: Page, name: string) {
   });
   await dialog.getByLabel('Experiment name').fill(name);
   await dialog.getByLabel('Time mode').selectOption('sandbox');
+  await dialog.getByLabel('Portfolio currency').selectOption(currency);
   await dialog.getByRole('button', { name: 'Create experiment' }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole('heading', { name })).toBeVisible();
@@ -89,12 +94,85 @@ test('persists a partial close, expiration, and independent experiment state', a
   expect(externalRequests).toEqual([]);
 });
 
-async function createSandboxExperimentFromOpenDialog(page: Page, name: string) {
+test('uses isolated manual USD stock observations in theoretical option trades', async ({
+  page,
+}) => {
+  const externalRequests: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.protocol.startsWith('http') && url.origin !== origin) {
+      externalRequests.push(request.url());
+    }
+  });
+
+  await page.goto(basePath);
+  await createSandboxExperiment(page, 'Manual stock lab', 'USD');
+  await page.getByRole('link', { name: 'Market', exact: true }).click();
+  await page.getByRole('button', { name: 'Add asset' }).click();
+  const addDialog = page.getByRole('dialog', { name: 'Add an observed stock' });
+  await addDialog.getByLabel('Ticker').fill('AAPL');
+  await addDialog.getByLabel('Company name').fill('Apple Inc.');
+  await addDialog.getByLabel('Price (USD)').fill('180.00');
+  await addDialog.getByRole('button', { name: 'Add observed stock' }).click();
+  await expect(addDialog).toBeHidden();
+
+  await page.getByLabel('Underlying').selectOption('AAPL');
+  await expect(page.getByText(/user-entered USD observation as of/i)).toBeVisible();
+  await page.getByLabel('Observed price (USD)').fill('185.00');
+  await page.getByRole('button', { name: 'Append observation' }).click();
+  await expect(
+    page.getByText('Observation appended locally. It is not live or verified.'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: '+1 day' }).click();
+  await expect(page.getByText(/1 day older than simulation date/i)).toBeVisible();
+
+  await page.getByRole('link', { name: 'Trade', exact: true }).click();
+  await page.getByLabel('Underlying').selectOption('AAPL');
+  await expect(
+    page.getByText(/User-entered stock observation.*option value is theoretical/i),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Review order' }).click();
+  await page
+    .getByRole('dialog', { name: 'Confirm paper trade' })
+    .getByRole('button', { name: 'Confirm purchase' })
+    .click();
+  await expect(page.getByRole('heading', { name: 'Portfolio' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'AAPL US$185.00' })).toBeVisible();
+
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'New experiment' }).click();
+  await createSandboxExperimentFromOpenDialog(page, 'EUR isolation lab', 'EUR');
+  await page.getByRole('link', { name: 'Market', exact: true }).click();
+  await expect(
+    page.getByLabel('Underlying').locator('option[value="AAPL"]'),
+  ).toHaveCount(0);
+
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByLabel('Active portfolio').selectOption({
+    label: 'Manual stock lab',
+  });
+  await page.getByRole('link', { name: 'Market', exact: true }).click();
+  await expect(
+    page.getByLabel('Underlying').locator('option[value="AAPL"]'),
+  ).toHaveCount(1);
+  await page.reload();
+  await expect(
+    page.getByLabel('Underlying').locator('option[value="AAPL"]'),
+  ).toHaveCount(1);
+  expect(externalRequests).toEqual([]);
+});
+
+async function createSandboxExperimentFromOpenDialog(
+  page: Page,
+  name: string,
+  currency: 'EUR' | 'USD' = 'EUR',
+) {
   const dialog = page.getByRole('dialog', {
     name: 'Create a paper-trading experiment',
   });
   await dialog.getByLabel('Experiment name').fill(name);
   await dialog.getByLabel('Time mode').selectOption('sandbox');
+  await dialog.getByLabel('Portfolio currency').selectOption(currency);
   await dialog.getByRole('button', { name: 'Create experiment' }).click();
   await expect(dialog).toBeHidden();
 }
@@ -119,7 +197,7 @@ test('exports, previews, atomically replaces, and reloads offline under the Page
   };
   expect(parsed).toMatchObject({
     application: 'optionslab',
-    schemaVersion: 1,
+    schemaVersion: 2,
   });
 
   await page.getByRole('button', { name: 'New experiment' }).click();

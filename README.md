@@ -5,18 +5,21 @@ in the browser, uses IndexedDB for durable storage, and has no account, backend,
 telemetry, real-money trading, or runtime market-data dependency.
 
 The MVP supports independent experiments, long calls and puts, deterministic
-simulated markets, manual time controls, an append-only financial ledger, and
-versioned JSON backup and restore.
+fictional markets, user-entered stock observations, manual time controls, an
+append-only financial ledger, and versioned JSON backup and restore.
 
 ## Product boundaries
 
 - Default experiment: EUR 10,000, three calendar months, 100-share multiplier.
+  EUR and USD can be selected when creating each experiment.
 - Instruments: long calls and long puts only.
 - Cash amounts are integer minor currency units.
 - Positions and balances are rebuildable from an immutable transaction ledger.
 - Expiration and exercise use simplified cash settlement.
-- Market prices and option quotes are fictional educational values, not real
-  quotes or investment recommendations.
+- Fictional prices and option quotes are model-generated educational values,
+  not real quotes or investment recommendations.
+- User-entered stock observations remain local, unverified as-of values. There
+  is no market-data fetch, verification, or foreign-exchange conversion.
 - Calendar and sandbox experiments are independent.
 
 See [the roadmap](docs/roadmap.md) for postponed functionality and
@@ -54,6 +57,23 @@ npm run build
 
 `npm test` covers domain, component, and IndexedDB integration behavior.
 `npm run test:e2e` runs Chromium against the production preview.
+
+## Market and observation modes
+
+An experiment can contain both deterministic fictional underlyings and
+user-entered observed stocks. In Market, choose **Add asset** and enter an
+observed stock's ticker, name, currency, price, model-volatility assumption, and
+as-of date. A ticker can be added only once per portfolio, and its currency must
+match the portfolio. Observations do not undergo FX conversion.
+
+New observations append to history; they do not overwrite earlier entries.
+Their date cannot be later than the portfolio simulation date or earlier than
+the latest recorded observation. A valuation uses the latest observation on or
+before simulation time and displays how stale that value is when the simulation
+advances. OptionsLab does not fetch, update, or independently verify these
+prices, and manual stock input never changes option premiums into live market
+quotes: option values remain theoretical model outputs. A user can separately
+enter a manual execution premium when recording a paper trade.
 
 ## Architecture
 
@@ -104,10 +124,12 @@ updates never modify IndexedDB, so app updates preserve financial data.
 
 ## Privacy and storage
 
-All portfolio data remains in the current browser profile. Export a complete
-JSON backup from Settings when data must be moved or retained independently of
-browser storage. Import is a full replacement with schema, reference, and
-transaction validation followed by explicit destructive confirmation.
+All portfolio data, including manual observation history, remains in the
+current browser profile. Export a complete schema-v2 JSON backup from Settings
+when data must be moved or retained independently of browser storage. Import
+migrates supported schema 0 and 1 files, then performs a full replacement with
+strict schema, reference, currency, provenance, and transaction validation
+followed by explicit destructive confirmation.
 
 Browsers can evict local storage and do not guarantee that a download completed
 successfully. OptionsLab requests persistent storage where supported and displays

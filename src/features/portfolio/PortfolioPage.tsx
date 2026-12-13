@@ -28,6 +28,7 @@ import {
   minorUnitsToDecimal,
   parseMinorUnits,
 } from '../../domain/money';
+import type { Currency } from '../../domain/models';
 import { latestPriceMap, latestVolatilityMap } from '../../lib/portfolio-view';
 
 function PositionActionDialog({
@@ -67,6 +68,7 @@ function PositionActionDialog({
       title={action === 'sell' ? 'Sell to close' : 'Exercise option'}
       description={`${contract.underlyingSymbol} ${contract.optionType} ${formatMoney(
         contract.strikeCents,
+        view.portfolio.currency,
       )} · ${valuation.position.openQuantity} open`}
     >
       <form
@@ -121,9 +123,9 @@ function PositionActionDialog({
         {action === 'sell' ? (
           <Field
             label="Manual premium per share (optional)"
-            hint={`Blank uses the current simulated/model premium of ${minorUnitsToDecimal(
+            hint={`Blank uses the current theoretical model premium of ${minorUnitsToDecimal(
               valuation.premiumPerShareCents,
-            ).toFixed(2)} EUR.`}
+            ).toFixed(2)} ${view.portfolio.currency}.`}
           >
             <Input
               value={premium}
@@ -139,8 +141,8 @@ function PositionActionDialog({
             <p className="font-bold">Educational cash settlement</p>
             <p className="mt-1 leading-6">
               Exercise credits intrinsic value only. You would sacrifice approximately{' '}
-              {formatMoney(sacrificedTimeValue)} of remaining model time value for this
-              quantity. Physical delivery is not simulated.
+              {formatMoney(sacrificedTimeValue, view.portfolio.currency)} of remaining
+              model time value for this quantity. Physical delivery is not simulated.
             </p>
           </div>
         )}
@@ -164,9 +166,11 @@ function PositionActionDialog({
 
 function PositionDetailDialog({
   valuation,
+  currency,
   onClose,
 }: {
   valuation: PositionValuation;
+  currency: Currency;
   onClose: () => void;
 }) {
   const position = valuation.position;
@@ -177,16 +181,23 @@ function PositionDetailDialog({
       title={`${position.contract.underlyingSymbol} ${position.contract.optionType}`}
       description={`${position.contract.expirationDate} · strike ${formatMoney(
         position.contract.strikeCents,
+        currency,
       )}`}
     >
       <div className="grid gap-3 sm:grid-cols-2">
         {[
           ['Quantity', String(position.openQuantity)],
-          ['Cost basis', formatMoney(position.costBasisCents)],
-          ['Current value', formatMoney(valuation.marketValueCents)],
-          ['Unrealized P&L', formatSignedMoney(valuation.unrealizedPnlCents)],
-          ['Intrinsic / share', formatMoney(valuation.intrinsicValuePerShareCents)],
-          ['Time value / share', formatMoney(valuation.timeValuePerShareCents)],
+          ['Cost basis', formatMoney(position.costBasisCents, currency)],
+          ['Current value', formatMoney(valuation.marketValueCents, currency)],
+          ['Unrealized P&L', formatSignedMoney(valuation.unrealizedPnlCents, currency)],
+          [
+            'Intrinsic / share',
+            formatMoney(valuation.intrinsicValuePerShareCents, currency),
+          ],
+          [
+            'Time value / share',
+            formatMoney(valuation.timeValuePerShareCents, currency),
+          ],
           ['Delta', valuation.delta.toFixed(4)],
           ['Gamma', valuation.gamma.toFixed(4)],
           ['Theta', valuation.theta.toFixed(4)],
@@ -248,22 +259,28 @@ export function PortfolioPage() {
         {[
           {
             label: 'Cash',
-            value: formatMoney(metrics.cashCents),
+            value: formatMoney(metrics.cashCents, view.portfolio.currency),
             icon: CircleDollarSign,
           },
           {
             label: 'Open market value',
-            value: formatMoney(metrics.optionsMarketValueCents),
+            value: formatMoney(
+              metrics.optionsMarketValueCents,
+              view.portfolio.currency,
+            ),
             icon: Scale,
           },
           {
             label: 'Unrealized P&L',
-            value: formatSignedMoney(metrics.unrealizedPnlCents),
+            value: formatSignedMoney(
+              metrics.unrealizedPnlCents,
+              view.portfolio.currency,
+            ),
             icon: ArrowUpRight,
           },
           {
             label: 'Realized P&L',
-            value: formatSignedMoney(metrics.realizedPnlCents),
+            value: formatSignedMoney(metrics.realizedPnlCents, view.portfolio.currency),
             icon: ArrowDownRight,
           },
         ].map((item) => (
@@ -320,7 +337,10 @@ export function PortfolioPage() {
                         </span>
                         <h2 className="text-lg font-black">
                           {position.contract.underlyingSymbol}{' '}
-                          {formatMoney(position.contract.strikeCents)}
+                          {formatMoney(
+                            position.contract.strikeCents,
+                            view.portfolio.currency,
+                          )}
                         </h2>
                       </div>
                       <p className="mt-1 text-sm text-[var(--muted)]">
@@ -351,7 +371,10 @@ export function PortfolioPage() {
                       <div>
                         <p className="text-xs text-[var(--muted)]">Market value</p>
                         <p className="font-bold">
-                          {formatMoney(valuation.marketValueCents)}
+                          {formatMoney(
+                            valuation.marketValueCents,
+                            view.portfolio.currency,
+                          )}
                         </p>
                       </div>
                       <div>
@@ -363,7 +386,11 @@ export function PortfolioPage() {
                               : 'text-rose-600'
                           }`}
                         >
-                          {formatSignedMoney(valuation.unrealizedPnlCents)} (
+                          {formatSignedMoney(
+                            valuation.unrealizedPnlCents,
+                            view.portfolio.currency,
+                          )}{' '}
+                          (
                           {returnPercent === null
                             ? 'return unavailable'
                             : `${returnPercent.toFixed(1)}%`}
@@ -442,10 +469,14 @@ export function PortfolioPage() {
                             : 'text-rose-600'
                         }`}
                       >
-                        {formatSignedMoney(trade.realizedPnlCents)}
+                        {formatSignedMoney(
+                          trade.realizedPnlCents,
+                          view.portfolio.currency,
+                        )}
                       </p>
                       <p className="text-xs text-[var(--muted)]">
-                        {formatMoney(trade.proceedsCents)} proceeds
+                        {formatMoney(trade.proceedsCents, view.portfolio.currency)}{' '}
+                        proceeds
                       </p>
                     </div>
                   </div>
@@ -462,18 +493,23 @@ export function PortfolioPage() {
             <div className="flex justify-between">
               <dt className="text-[var(--muted)]">Paid premiums</dt>
               <dd className="font-bold">
-                {formatMoney(view.projection.paidPremiumCents)}
+                {formatMoney(view.projection.paidPremiumCents, view.portfolio.currency)}
               </dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-[var(--muted)]">Recovered premiums</dt>
               <dd className="font-bold">
-                {formatMoney(view.projection.recoveredPremiumCents)}
+                {formatMoney(
+                  view.projection.recoveredPremiumCents,
+                  view.portfolio.currency,
+                )}
               </dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-[var(--muted)]">Open cost basis</dt>
-              <dd className="font-bold">{formatMoney(metrics.investedPremiumCents)}</dd>
+              <dd className="font-bold">
+                {formatMoney(metrics.investedPremiumCents, view.portfolio.currency)}
+              </dd>
             </div>
             <div className="flex justify-between border-t border-[var(--border)] pt-3">
               <dt className="font-semibold">Ledger sequence</dt>
@@ -481,8 +517,9 @@ export function PortfolioPage() {
             </div>
             <div className="flex gap-2 rounded-xl bg-[var(--surface-2)] p-3 text-xs text-[var(--muted)]">
               <Clock3 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              Prices and Greeks are estimated at simulation date{' '}
-              {view.portfolio.simulationDate}.
+              Prices and Greeks are theoretical at simulation date{' '}
+              {view.portfolio.simulationDate}. Manual stock observations are
+              user-entered, not live or verified.
             </div>
           </dl>
         </Card>
@@ -491,6 +528,7 @@ export function PortfolioPage() {
       {selected?.action === 'inspect' ? (
         <PositionDetailDialog
           valuation={selected.valuation}
+          currency={view.portfolio.currency}
           onClose={() => setSelected(null)}
         />
       ) : null}

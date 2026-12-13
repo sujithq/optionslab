@@ -7,6 +7,7 @@ import {
   MAX_CONTRACT_MULTIPLIER,
   MAX_OPTION_QUANTITY,
   MAX_SAFE_MINOR_UNITS,
+  SUPPORTED_CURRENCIES,
 } from '../../domain/constants';
 import { parseIsoDate } from '../../domain/dates';
 
@@ -35,6 +36,7 @@ const utcTimestamp = z.string().refine(
   },
   { message: 'Expected an ISO-8601 UTC timestamp.' },
 );
+const currencySchema = z.enum(SUPPORTED_CURRENCIES);
 
 export const pricingAssumptionsSchema = z
   .object({
@@ -51,7 +53,7 @@ export const portfolioSchema = z
     name: z.string().trim().min(1).max(120),
     status: z.enum(['active', 'paused', 'completed', 'archived']),
     timeMode: z.enum(['calendar', 'sandbox']),
-    currency: z.literal('EUR'),
+    currency: currencySchema,
     startingCapitalCents: safeMinorUnits,
     contractMultiplier: z.number().int().min(1).max(MAX_CONTRACT_MULTIPLIER),
     startDate: isoDate,
@@ -74,7 +76,7 @@ export const optionContractSchema = z
     strikeCents: safeMinorUnits,
     expirationDate: isoDate,
     multiplier: z.number().int().min(1).max(MAX_CONTRACT_MULTIPLIER),
-    currency: z.literal('EUR'),
+    currency: currencySchema,
   })
   .strict();
 
@@ -85,7 +87,7 @@ const transactionBase = {
   timestamp: utcTimestamp,
   effectiveDate: isoDate,
   cashMovementCents: signedMinorUnits,
-  currency: z.literal('EUR'),
+  currency: currencySchema,
   notes: z.string().max(2_000).optional(),
 };
 
@@ -167,6 +169,8 @@ export const underlyingSchema = z
     portfolioId: identifier,
     symbol: identifier,
     name: z.string().trim().min(1).max(120),
+    source: z.enum(['simulated', 'manual']),
+    currency: currencySchema,
     startingPriceCents: safeMinorUnits.min(1),
     annualVolatility: z.number().finite().min(0).max(5),
     isBenchmark: z.boolean(),
@@ -181,11 +185,46 @@ export const marketQuoteSchema = z
     symbol: identifier,
     date: isoDate,
     timestamp: utcTimestamp,
+    observedAt: utcTimestamp.optional(),
     priceCents: safeMinorUnits.min(1),
     annualVolatility: z.number().finite().min(0).max(5),
+    currency: currencySchema,
     source: z.enum(['simulated', 'manual', 'theoretical']),
+    provenance: z.enum(['local-simulation', 'manual-scenario', 'user-observation']),
   })
-  .strict();
+  .strict()
+  .superRefine((quote, context) => {
+    if (quote.provenance === 'user-observation') {
+      if (quote.source !== 'manual' || quote.observedAt === undefined) {
+        context.addIssue({
+          code: 'custom',
+          message:
+            'User-entered observations require manual source and an observed timestamp.',
+          path: ['provenance'],
+        });
+      } else if (quote.observedAt.slice(0, 10) !== quote.date) {
+        context.addIssue({
+          code: 'custom',
+          message: 'Observed timestamp date must match the quote date.',
+          path: ['observedAt'],
+        });
+      }
+    }
+    if (quote.provenance === 'manual-scenario' && quote.source !== 'manual') {
+      context.addIssue({
+        code: 'custom',
+        message: 'Manual scenario provenance requires a manual quote source.',
+        path: ['source'],
+      });
+    }
+    if (quote.provenance === 'local-simulation' && quote.source === 'manual') {
+      context.addIssue({
+        code: 'custom',
+        message: 'A local simulation quote cannot have a manual source.',
+        path: ['source'],
+      });
+    }
+  });
 
 export const dailySnapshotSchema = z
   .object({

@@ -9,6 +9,7 @@ import { Card } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/Feedback';
 import { Field, Select } from '../../components/ui/Field';
 import { formatMoney, minorUnitsToDecimal } from '../../domain/money';
+import { daysBetween } from '../../domain/dates';
 import { availableExpirationDates, buildOptionChain } from '../../domain/options/chain';
 import { latestQuoteMap } from '../../lib/portfolio-view';
 
@@ -42,12 +43,12 @@ export function OptionChainPage() {
       <>
         <PageHeader
           eyebrow="Option chain"
-          title="Model-generated quotes"
-          description="Choose an experiment and underlying to inspect simulated call and put prices."
+          title="Theoretical model-generated quotes"
+          description="Choose an experiment and underlying to inspect call and put model values."
         />
         <EmptyState
           title="No option chain yet"
-          description="Create a portfolio from the dashboard and it will receive three fictional underlyings."
+          description="Create a portfolio from the dashboard, then use its fictional assets or add a manually observed stock."
         />
       </>
     );
@@ -57,6 +58,10 @@ export function OptionChainPage() {
     (candidate) => candidate.symbol === activeSymbol,
   );
   const quote = latestQuoteMap(view).get(activeSymbol);
+  const manualObservation = quote?.provenance === 'user-observation';
+  const staleDays = manualObservation
+    ? Math.max(0, daysBetween(quote.date, view.portfolio.simulationDate))
+    : 0;
   const chain =
     underlying && quote && activeExpirationDate
       ? buildOptionChain(
@@ -71,9 +76,9 @@ export function OptionChainPage() {
   return (
     <>
       <PageHeader
-        eyebrow="Simulated market"
+        eyebrow={`${view.portfolio.currency} theoretical market`}
         title="Option chain"
-        description="Premiums are generated locally from assumed/model volatility. They are not real exchange quotes."
+        description="Premiums are generated locally from model volatility. They are not live exchange quotes."
       />
       <Card>
         <div className="grid gap-4 md:grid-cols-2">
@@ -105,14 +110,19 @@ export function OptionChainPage() {
         {quote ? (
           <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl bg-[var(--surface-2)] px-4 py-3 text-sm">
             <span>
-              <strong>{activeSymbol}</strong> {formatMoney(quote.priceCents)}
+              <strong>{activeSymbol}</strong>{' '}
+              {formatMoney(quote.priceCents, view.portfolio.currency)}
             </span>
             <span className="text-[var(--muted)]">
               Assumed volatility {(underlying?.annualVolatility ?? 0) * 100}%
             </span>
             <span className="flex items-center gap-1 text-[var(--muted)]">
               <Info className="h-3.5 w-3.5" aria-hidden="true" />
-              Fictional quote
+              {manualObservation
+                ? `User-entered ${quote.date}${
+                    staleDays > 0 ? `; ${staleDays}d stale` : ''
+                  } - not live or verified`
+                : 'Fictional local quote'}
             </span>
           </div>
         ) : null}
@@ -159,7 +169,7 @@ export function OptionChainPage() {
                       ).toFixed(2)}
                     </td>
                     <td className="px-4 py-3 text-center font-bold">
-                      {formatMoney(row.strikeCents)}
+                      {formatMoney(row.strikeCents, view.portfolio.currency)}
                     </td>
                     <td className="px-4 py-3 text-right font-semibold">
                       {minorUnitsToDecimal(

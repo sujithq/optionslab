@@ -2,23 +2,26 @@
 
 ## Dexie schema
 
-The current schema version is 1. Stores and identifying indexes are:
+The current Dexie schema version is 3. Stores and identifying indexes are:
 
-| Store             | Key/indexes                                               |
-| ----------------- | --------------------------------------------------------- |
-| `portfolios`      | `id`, `status`, `timeMode`                                |
-| `transactions`    | `id`, `portfolioId`, compound `[portfolioId+sequence]`    |
-| `positions`       | `id`, `portfolioId`, compound `[portfolioId+symbol]`      |
-| `underlyings`     | `id`, `portfolioId`, compound `[portfolioId+symbol]`      |
-| `marketQuotes`    | `id`, `portfolioId`, compound `[portfolioId+symbol+date]` |
-| `dailySnapshots`  | `id`, portfolio-scoped compound date key                  |
-| `journal`         | `id`, `portfolioId`, date, transaction/position reference |
-| `settings`        | `key`                                                     |
-| `metadata`        | `key`                                                     |
-| `simulationState` | `portfolioId`                                             |
+| Store             | Key/indexes                                                                  |
+| ----------------- | ---------------------------------------------------------------------------- |
+| `portfolios`      | `id`, `status`, `timeMode`, `updatedAt`                                      |
+| `transactions`    | `id`, `portfolioId`, `timestamp`, unique `[portfolioId+sequence]`, contract  |
+| `positions`       | `id`, `portfolioId`, underlying symbol, expiration date                      |
+| `underlyings`     | `id`, `portfolioId`, `symbol`, `source`, `currency`, unique portfolio/ticker |
+| `marketQuotes`    | `id`, `portfolioId`, `symbol`, `date`, `source`, `currency`, compound date   |
+| `dailySnapshots`  | `id`, `portfolioId`, `date`, unique `[portfolioId+date]`                     |
+| `journal`         | `id`, `portfolioId`, `date`, transaction/position reference                  |
+| `settings`        | `key`                                                                        |
+| `metadata`        | `key`                                                                        |
+| `simulationState` | `portfolioId`                                                                |
 
 `portfolioId` is mandatory for every financial and simulation record. The unique
-transaction sequence and quote/snapshot date compounds prevent duplicates.
+transaction sequence prevents duplicate ledger entries, and snapshots and
+underlying tickers remain unique per portfolio. Quote history intentionally
+allows multiple records for the same symbol and as-of date; deterministic
+ordering uses date, entry timestamp, and record ID.
 
 ## Authority and atomic writes
 
@@ -27,6 +30,9 @@ cash-bearing portfolio projections, and snapshots may be rebuilt. A trade, close
 exercise, expiration, or import updates the necessary tables in a single Dexie
 read-write transaction. No broad `try/catch` converts an unsuccessful write into
 success; callers receive an actionable error and the UI does not claim persistence.
+Adding or appending a manual observation is also one atomic write across the
+underlying, quote history, portfolio metadata, and change marker. Time
+advancement writes no generated quote for a manual observation source.
 
 ## Rebuild and repair
 
@@ -37,10 +43,14 @@ also rebuilt after its atomic replacement.
 
 ## Migrations
 
-Dexie version callbacks add new indexes or transform legacy records. Version 1
-is the initial schema and is tested with fake IndexedDB. Backup migrations are
-kept separate from Dexie schema migrations because their formats are deliberately
-independent.
+Dexie version callbacks add new indexes or transform legacy records. Version 2
+adds deterministic simulation state and stronger indexes. Version 3 adds
+underlying source/currency, quote provenance/currency, and the non-unique quote
+date compound required for append-only same-day history. It converts legacy
+underlyings and quotes to their owning portfolio's currency and assigns
+`simulated`/`local-simulation` or `manual`/`manual-scenario` defaults. Backup
+migrations are kept separate from Dexie schema migrations because their formats
+are deliberately independent.
 
 ## Storage lifecycle
 

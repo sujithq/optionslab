@@ -1,7 +1,9 @@
 import { useState } from 'react';
 
 import { useAppStore } from '../app/store';
+import { isSupportedCurrency, SUPPORTED_CURRENCIES } from '../domain/constants';
 import { parseMinorUnits } from '../domain/money';
+import type { Currency } from '../domain/models';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { Field, Input, Select } from './ui/Field';
@@ -17,6 +19,7 @@ export function CreatePortfolioDialog({
   const [name, setName] = useState('');
   const [capital, setCapital] = useState('10000.00');
   const [duration, setDuration] = useState('3');
+  const [currency, setCurrency] = useState<Currency>('EUR');
   const [timeMode, setTimeMode] = useState<'calendar' | 'sandbox'>('calendar');
   const [fieldError, setFieldError] = useState<string | null>(null);
 
@@ -41,6 +44,7 @@ export function CreatePortfolioDialog({
               timeMode,
               startingCapitalCents: parseMinorUnits(capital),
               durationMonths: Number(duration),
+              currency,
             }).then(() => onClose());
           } catch (error) {
             setFieldError(
@@ -59,12 +63,28 @@ export function CreatePortfolioDialog({
           />
         </Field>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Starting capital (EUR)">
+          <Field label={`Starting capital (${currency})`}>
             <Input
               value={capital}
               onChange={(event) => setCapital(event.target.value)}
               inputMode="decimal"
             />
+          </Field>
+          <Field label="Portfolio currency">
+            <Select
+              value={currency}
+              onChange={(event) => {
+                if (isSupportedCurrency(event.target.value)) {
+                  setCurrency(event.target.value);
+                }
+              }}
+            >
+              {SUPPORTED_CURRENCIES.map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </Select>
           </Field>
           <Field label="Duration (months)">
             <Input
