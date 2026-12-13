@@ -1,9 +1,12 @@
 import {
+  AlertTriangle,
   CalendarClock,
   ChevronDown,
   ChevronUp,
   Dices,
+  Info,
   Plus,
+  UserRound,
   Waves,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -26,8 +29,11 @@ import { Card, CardHeading } from '../../components/ui/Card';
 import { Dialog } from '../../components/ui/Dialog';
 import { EmptyState } from '../../components/ui/Feedback';
 import { Field, Input, Select } from '../../components/ui/Field';
+import { isSupportedCurrency, SUPPORTED_CURRENCIES } from '../../domain/constants';
+import { daysBetween } from '../../domain/dates';
+import { compareMarketQuotes } from '../../domain/market/quotes';
 import { formatMoney, minorUnitsToDecimal, parseMinorUnits } from '../../domain/money';
-import type { Underlying } from '../../domain/models';
+import type { Currency, Underlying, UnderlyingSource } from '../../domain/models';
 import { latestQuoteMap } from '../../lib/portfolio-view';
 
 function AddUnderlyingDialog({
@@ -39,19 +45,29 @@ function AddUnderlyingDialog({
   open: boolean;
   onClose: () => void;
 }) {
-  const { addUnderlying, busy } = useAppStore();
+  const { addUnderlying, addManualUnderlying, busy } = useAppStore();
+  const [source, setSource] = useState<UnderlyingSource>('manual');
   const [symbol, setSymbol] = useState('');
   const [name, setName] = useState('');
   const [price, setPrice] = useState('100.00');
   const [volatility, setVolatility] = useState('25');
+  const [currency, setCurrency] = useState<Currency>(view.portfolio.currency);
+  const [asOfDate, setAsOfDate] = useState(view.portfolio.simulationDate);
   const [error, setError] = useState<string | null>(null);
+  const currencyMismatch = source === 'manual' && currency !== view.portfolio.currency;
 
   return (
     <Dialog
       open={open}
       onClose={onClose}
-      title="Add a fictional underlying"
-      description="The asset, history, volatility, and seed belong only to this portfolio."
+      title={
+        source === 'manual' ? 'Add an observed stock' : 'Add a fictional underlying'
+      }
+      description={
+        source === 'manual'
+          ? 'Record a user-provided stock observation. OptionsLab does not fetch or verify this value.'
+          : 'Create a fictional asset that continues through the deterministic local simulation.'
+      }
     >
       <form
         className="space-y-4"
@@ -59,10 +75,13 @@ function AddUnderlyingDialog({
           event.preventDefault();
           setError(null);
           try {
-            const startingPriceCents = parseMinorUnits(price, 'starting price');
+            const priceCents =
+              source === 'manual'
+                ? parseMinorUnits(price, 'observed price')
+                : parseMinorUnits(price, 'starting price');
             const annualVolatility = Number(volatility) / 100;
             if (!symbol.trim() || !name.trim()) {
-              throw new Error('Symbol and descriptive name are required.');
+              throw new Error('Ticker and company or display name are required.');
             }
             if (
               !Number.isFinite(annualVolatility) ||
@@ -71,31 +90,66 @@ function AddUnderlyingDialog({
             ) {
               throw new Error('Volatility must be between 0% and 500%.');
             }
-            void addUnderlying({
-              portfolioId: view.portfolio.id,
-              symbol,
-              name,
-              startingPriceCents,
-              annualVolatility,
-            })
-              .then(() => onClose())
-              .catch(() => undefined);
+            const operation =
+              source === 'manual'
+                ? addManualUnderlying({
+                    portfolioId: view.portfolio.id,
+                    symbol,
+                    name,
+                    currency,
+                    priceCents,
+                    annualVolatility,
+                    asOfDate,
+                  })
+                : addUnderlying({
+                    portfolioId: view.portfolio.id,
+                    symbol,
+                    name,
+                    startingPriceCents: priceCents,
+                    annualVolatility,
+                  });
+            void operation.then(onClose).catch((cause: unknown) => {
+              setError(
+                cause instanceof Error
+                  ? cause.message
+                  : 'The asset could not be saved.',
+              );
+            });
           } catch (cause) {
             setError(cause instanceof Error ? cause.message : 'Invalid asset.');
           }
         }}
       >
+        <Field
+          label="Data source"
+          hint="Manual observations do not join the deterministic price simulation."
+        >
+          <Select
+            value={source}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === 'simulated' || value === 'manual') {
+                setSource(value);
+              }
+            }}
+          >
+            <option value="manual">User-entered stock observation</option>
+            <option value="simulated">Fictional simulated asset</option>
+          </Select>
+        </Field>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Symbol">
+          <Field label={source === 'manual' ? 'Ticker' : 'Symbol'}>
             <Input
               autoFocus
               value={symbol}
               onChange={(event) => setSymbol(event.target.value)}
               maxLength={24}
-              placeholder="ENERGY"
+              placeholder={source === 'manual' ? 'AAPL' : 'ENERGY'}
             />
           </Field>
-          <Field label="Starting price (EUR)">
+          <Field
+            label={`Price (${source === 'manual' ? currency : view.portfolio.currency})`}
+          >
             <Input
               value={price}
               onChange={(event) => setPrice(event.target.value)}
@@ -103,21 +157,61 @@ function AddUnderlyingDialog({
             />
           </Field>
         </div>
-        <Field label="Name">
+        <Field label={source === 'manual' ? 'Company name' : 'Display name'}>
           <Input
             value={name}
             onChange={(event) => setName(event.target.value)}
             maxLength={120}
-            placeholder="Fictional Energy Lab"
+            placeholder={source === 'manual' ? 'Apple Inc.' : 'Fictional Energy Lab'}
           />
         </Field>
-        <Field label="Annual volatility (%)">
+        {source === 'manual' ? (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Quote currency">
+              <Select
+                value={currency}
+                onChange={(event) => {
+                  if (isSupportedCurrency(event.target.value)) {
+                    setCurrency(event.target.value);
+                  }
+                }}
+              >
+                {SUPPORTED_CURRENCIES.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Observation date">
+              <Input
+                type="date"
+                value={asOfDate}
+                max={view.portfolio.simulationDate}
+                onChange={(event) => setAsOfDate(event.target.value)}
+              />
+            </Field>
+          </div>
+        ) : null}
+        <Field label="Model annual volatility (%)">
           <Input
             value={volatility}
             onChange={(event) => setVolatility(event.target.value)}
             inputMode="decimal"
           />
         </Field>
+        {currencyMismatch ? (
+          <p className="text-sm font-medium text-amber-700" role="alert">
+            This portfolio uses {view.portfolio.currency}. Select that currency or
+            create a {currency} portfolio; OptionsLab does not convert exchange rates.
+          </p>
+        ) : null}
+        <div className="flex gap-3 rounded-xl bg-[var(--surface-2)] p-3 text-xs leading-5 text-[var(--muted)]">
+          <Info className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {source === 'manual'
+            ? 'The stock observation is user-entered, not live, independently verified, or an exchange quote. Option premiums remain model-generated.'
+            : 'Fictional prices and model volatility remain local to this portfolio.'}
+        </div>
         {error ? (
           <p className="text-sm font-medium text-rose-600" role="alert">
             {error}
@@ -127,8 +221,8 @@ function AddUnderlyingDialog({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" disabled={busy}>
-            Add underlying
+          <Button type="submit" disabled={busy || currencyMismatch}>
+            {source === 'manual' ? 'Add observed stock' : 'Add fictional asset'}
           </Button>
         </div>
       </form>
@@ -142,6 +236,7 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
     advanceSandboxMonth,
     setUnderlyingPrice,
     setUnderlyingVolatility,
+    recordManualObservation,
     busy,
     displayMode,
   } = useAppStore();
@@ -150,16 +245,20 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
     view.underlyings.find((underlying) => underlying.isBenchmark) ??
     view.underlyings[0];
   const [symbol, setSymbol] = useState(initialUnderlying?.symbol ?? '');
+  const initialQuote = initialUnderlying
+    ? latest.get(initialUnderlying.symbol)
+    : undefined;
   const [manualPrice, setManualPrice] = useState(
     minorUnitsToDecimal(
-      initialUnderlying
-        ? (latest.get(initialUnderlying.symbol)?.priceCents ??
-            initialUnderlying.startingPriceCents)
-        : 0,
+      initialQuote?.priceCents ?? initialUnderlying?.startingPriceCents ?? 0,
     ).toFixed(2),
   );
   const [volatility, setVolatility] = useState(
     String((initialUnderlying?.annualVolatility ?? 0.25) * 100),
+  );
+  const [companyName, setCompanyName] = useState(initialUnderlying?.name ?? '');
+  const [observationDate, setObservationDate] = useState(
+    initialQuote?.date ?? view.portfolio.simulationDate,
   );
   const [validationError, setValidationError] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -168,12 +267,19 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
   const quote = latest.get(symbol);
   const history = view.quotes
     .filter((candidate) => candidate.symbol === symbol)
+    .slice()
+    .sort(compareMarketQuotes)
     .map((candidate) => ({
       date: candidate.date.slice(5),
       price: minorUnitsToDecimal(candidate.priceCents),
     }));
   const sandbox = view.portfolio.timeMode === 'sandbox';
   const active = view.portfolio.status === 'active';
+  const manualSource = underlying?.source === 'manual';
+  const staleDays =
+    manualSource && quote
+      ? Math.max(0, daysBetween(quote.date, view.portfolio.simulationDate))
+      : 0;
 
   const selectUnderlying = (next: Underlying) => {
     const current = latest.get(next.symbol);
@@ -182,9 +288,12 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
       minorUnitsToDecimal(current?.priceCents ?? next.startingPriceCents).toFixed(2),
     );
     setVolatility(String(next.annualVolatility * 100));
+    setCompanyName(next.name);
+    setObservationDate(current?.date ?? view.portfolio.simulationDate);
+    setValidationError(null);
   };
 
-  const updatePrice = (priceCents: number) => {
+  const updateScenarioPrice = (priceCents: number) => {
     if (!underlying) {
       return;
     }
@@ -193,16 +302,23 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
       portfolioId: view.portfolio.id,
       symbol: underlying.symbol,
       priceCents,
-    });
+    }).catch(() => undefined);
   };
 
   if (!underlying || !quote) {
     return (
-      <EmptyState
-        title="No market quote is available"
-        description="Add a fictional underlying to begin this portfolio's market."
-        action={<Button onClick={() => setAddOpen(true)}>Add underlying</Button>}
-      />
+      <>
+        <EmptyState
+          title="No market quote is available"
+          description="Add a user-observed stock or fictional underlying to begin."
+          action={<Button onClick={() => setAddOpen(true)}>Add asset</Button>}
+        />
+        <AddUnderlyingDialog
+          view={view}
+          open={addOpen}
+          onClose={() => setAddOpen(false)}
+        />
+      </>
     );
   }
 
@@ -213,7 +329,11 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
           <Card>
             <CardHeading
               title="Underlying history"
-              description={`${underlying.symbol} · ${quote.source} quote · ${view.portfolio.simulationDate}`}
+              description={
+                manualSource
+                  ? `${underlying.symbol} · user-entered observation history · not live`
+                  : `${underlying.symbol} · fictional local simulation history`
+              }
               action={
                 <Button size="sm" variant="secondary" onClick={() => setAddOpen(true)}>
                   <Plus className="h-4 w-4" aria-hidden="true" />
@@ -236,18 +356,43 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
                 >
                   {view.underlyings.map((candidate) => (
                     <option key={candidate.id} value={candidate.symbol}>
-                      {candidate.symbol} — {candidate.name}
+                      {candidate.symbol} - {candidate.name}
                     </option>
                   ))}
                 </Select>
               </Field>
               <div className="rounded-xl bg-[var(--surface-2)] px-4 py-3 sm:text-right">
-                <p className="text-xs text-[var(--muted)]">Current price</p>
-                <p className="mt-1 text-xl font-black">
-                  {formatMoney(quote.priceCents)}
+                <p className="text-xs text-[var(--muted)]">
+                  {manualSource ? 'Latest observation' : 'Current model price'}
                 </p>
+                <p className="mt-1 text-xl font-black">
+                  {formatMoney(quote.priceCents, view.portfolio.currency)}
+                </p>
+                <p className="mt-1 text-xs text-[var(--muted)]">As of {quote.date}</p>
               </div>
             </div>
+            {manualSource ? (
+              <div
+                className={`mb-4 flex gap-3 rounded-xl border p-3 text-sm ${
+                  staleDays > 0
+                    ? 'border-amber-200 bg-amber-50 text-amber-950'
+                    : 'border-teal-200 bg-teal-50/60 text-teal-950'
+                }`}
+              >
+                {staleDays > 0 ? (
+                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Info className="h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <p>
+                  User-entered {underlying.currency} observation as of {quote.date}; it
+                  is not live or independently verified.
+                  {staleDays > 0
+                    ? ` It is ${staleDays} day${staleDays === 1 ? '' : 's'} older than simulation date ${view.portfolio.simulationDate}.`
+                    : ` Simulation date is ${view.portfolio.simulationDate}.`}
+                </p>
+              </div>
+            ) : null}
             <div className="h-80" aria-label={`${symbol} market history chart`}>
               <ResponsiveContainer>
                 <LineChart data={history}>
@@ -255,7 +400,9 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
                   <XAxis dataKey="date" tick={{ fill: 'var(--muted)', fontSize: 11 }} />
                   <YAxis tick={{ fill: 'var(--muted)', fontSize: 11 }} />
                   <Tooltip
-                    formatter={(value) => `EUR ${Number(value ?? 0).toFixed(2)}`}
+                    formatter={(value) =>
+                      `${view.portfolio.currency} ${Number(value ?? 0).toFixed(2)}`
+                    }
                   />
                   <Line
                     type="monotone"
@@ -275,8 +422,8 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
               title="Simulation clock"
               description={
                 sandbox
-                  ? 'Advance this portfolio seed and date deterministically.'
-                  : 'Calendar portfolios catch up automatically from local date history when opened.'
+                  ? 'Advance fictional assets deterministically. Manual observations remain at their latest as-of date.'
+                  : 'Calendar portfolios catch up automatically through local simulation dates.'
               }
             />
             <div className="flex flex-wrap gap-3">
@@ -312,125 +459,241 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
                 <span className="font-semibold">{view.portfolio.simulationDate}</span>
               </div>
             </div>
-            {!sandbox ? (
-              <p className="mt-4 text-sm text-[var(--muted)]">
-                Manual time controls are disabled to keep calendar history reproducible
-                and separate from sandbox experiments.
-              </p>
-            ) : null}
           </Card>
         </div>
 
         <div className="space-y-5">
-          <Card>
-            <CardHeading
-              title="Manual price"
-              description={
-                sandbox
-                  ? 'Replace this simulation day fictional quote without changing another date.'
-                  : 'Create a sandbox experiment to use manual price scenarios.'
-              }
-            />
-            <form
-              className="space-y-4"
-              onSubmit={(event) => {
-                event.preventDefault();
-                try {
-                  const priceCents = parseMinorUnits(manualPrice, 'underlying price');
-                  if (priceCents <= 0) {
-                    throw new Error('Price must be positive.');
+          {manualSource ? (
+            <Card>
+              <CardHeading
+                title="Record stock observation"
+                description="Append a new user-entered price and model-volatility assumption."
+              />
+              <form
+                className="space-y-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  try {
+                    const priceCents = parseMinorUnits(
+                      manualPrice,
+                      'observed stock price',
+                    );
+                    const annualVolatility = Number(volatility) / 100;
+                    if (
+                      !companyName.trim() ||
+                      !Number.isFinite(annualVolatility) ||
+                      annualVolatility < 0 ||
+                      annualVolatility > 5
+                    ) {
+                      throw new Error(
+                        'Company name and volatility from 0% to 500% are required.',
+                      );
+                    }
+                    setValidationError(null);
+                    void recordManualObservation({
+                      portfolioId: view.portfolio.id,
+                      symbol: underlying.symbol,
+                      name: companyName,
+                      currency: underlying.currency,
+                      priceCents,
+                      annualVolatility,
+                      asOfDate: observationDate,
+                    })
+                      .then(() => {
+                        setValidationError(
+                          'Observation appended locally. It is not live or verified.',
+                        );
+                      })
+                      .catch((cause: unknown) => {
+                        setValidationError(
+                          cause instanceof Error
+                            ? cause.message
+                            : 'The observation could not be saved.',
+                        );
+                      });
+                  } catch (cause) {
+                    setValidationError(
+                      cause instanceof Error ? cause.message : 'Invalid observation.',
+                    );
                   }
-                  setValidationError(null);
-                  updatePrice(priceCents);
-                } catch (cause) {
-                  setValidationError(
-                    cause instanceof Error ? cause.message : 'Invalid price.',
-                  );
-                }
-              }}
-            >
-              <Field label="Price (EUR)">
-                <Input
-                  value={manualPrice}
-                  onChange={(event) => setManualPrice(event.target.value)}
-                  disabled={!sandbox || !active}
-                  inputMode="decimal"
-                />
-              </Field>
-              <div className="grid grid-cols-2 gap-3">
-                <Button
-                  variant="secondary"
-                  disabled={!sandbox || !active || busy}
-                  onClick={() =>
-                    updatePrice(Math.max(1, Math.round(quote.priceCents * 0.95)))
-                  }
-                >
-                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
-                  -5%
-                </Button>
-                <Button
-                  variant="secondary"
-                  disabled={!sandbox || !active || busy}
-                  onClick={() => updatePrice(Math.round(quote.priceCents * 1.05))}
-                >
-                  <ChevronUp className="h-4 w-4" aria-hidden="true" />
-                  +5%
-                </Button>
-              </div>
-              <Button
-                type="submit"
-                className="w-full"
-                disabled={!sandbox || !active || busy}
+                }}
               >
-                Apply manual price
-              </Button>
-              {validationError ? (
-                <p className="text-sm text-rose-600" role="alert">
-                  {validationError}
-                </p>
-              ) : null}
-            </form>
-          </Card>
+                <Field label="Company name">
+                  <Input
+                    value={companyName}
+                    onChange={(event) => setCompanyName(event.target.value)}
+                    maxLength={120}
+                  />
+                </Field>
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
+                  <Field label="Observation date">
+                    <Input
+                      type="date"
+                      value={observationDate}
+                      max={view.portfolio.simulationDate}
+                      onChange={(event) => setObservationDate(event.target.value)}
+                    />
+                  </Field>
+                  <Field label={`Observed price (${underlying.currency})`}>
+                    <Input
+                      value={manualPrice}
+                      onChange={(event) => setManualPrice(event.target.value)}
+                      inputMode="decimal"
+                    />
+                  </Field>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
+                  <Field label="Quote currency">
+                    <Input value={underlying.currency} disabled />
+                  </Field>
+                  <Field label="Model volatility (%)">
+                    <Input
+                      value={volatility}
+                      onChange={(event) => setVolatility(event.target.value)}
+                      inputMode="decimal"
+                    />
+                  </Field>
+                </div>
+                <Button type="submit" className="w-full" disabled={!active || busy}>
+                  Append observation
+                </Button>
+                {validationError ? (
+                  <p
+                    className={
+                      validationError.startsWith('Observation appended')
+                        ? 'text-sm text-teal-700'
+                        : 'text-sm text-rose-600'
+                    }
+                    role="status"
+                  >
+                    {validationError}
+                  </p>
+                ) : null}
+              </form>
+            </Card>
+          ) : (
+            <>
+              <Card>
+                <CardHeading
+                  title="Manual scenario price"
+                  description={
+                    sandbox
+                      ? 'Append a fictional price for this simulation date without overwriting prior history.'
+                      : 'Create a sandbox experiment to override fictional prices.'
+                  }
+                />
+                <form
+                  className="space-y-4"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    try {
+                      const priceCents = parseMinorUnits(
+                        manualPrice,
+                        'fictional underlying price',
+                      );
+                      if (priceCents <= 0) {
+                        throw new Error('Price must be positive.');
+                      }
+                      setValidationError(null);
+                      updateScenarioPrice(priceCents);
+                    } catch (cause) {
+                      setValidationError(
+                        cause instanceof Error ? cause.message : 'Invalid price.',
+                      );
+                    }
+                  }}
+                >
+                  <Field label={`Price (${view.portfolio.currency})`}>
+                    <Input
+                      value={manualPrice}
+                      onChange={(event) => setManualPrice(event.target.value)}
+                      disabled={!sandbox || !active}
+                      inputMode="decimal"
+                    />
+                  </Field>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Button
+                      variant="secondary"
+                      disabled={!sandbox || !active || busy}
+                      onClick={() =>
+                        updateScenarioPrice(
+                          Math.max(1, Math.round(quote.priceCents * 0.95)),
+                        )
+                      }
+                    >
+                      <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                      -5%
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      disabled={!sandbox || !active || busy}
+                      onClick={() =>
+                        updateScenarioPrice(Math.round(quote.priceCents * 1.05))
+                      }
+                    >
+                      <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                      +5%
+                    </Button>
+                  </div>
+                  <Button
+                    type="submit"
+                    className="w-full"
+                    disabled={!sandbox || !active || busy}
+                  >
+                    Append scenario price
+                  </Button>
+                </form>
+              </Card>
 
-          <Card>
-            <CardHeading
-              title="Model volatility"
-              description="Assumed annual volatility for future simulation and option pricing."
-            />
-            <form
-              className="space-y-4"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void setUnderlyingVolatility(
-                  view.portfolio.id,
-                  underlying.symbol,
-                  Number(volatility) / 100,
-                );
-              }}
-            >
-              <Field label="Annual volatility (%)">
-                <Input
-                  value={volatility}
-                  onChange={(event) => setVolatility(event.target.value)}
-                  inputMode="decimal"
+              <Card>
+                <CardHeading
+                  title="Model volatility"
+                  description="Assumed annual volatility for future simulation and option pricing."
                 />
-              </Field>
-              <Button
-                type="submit"
-                variant="secondary"
-                className="w-full"
-                disabled={!active || busy}
-              >
-                <Waves className="h-4 w-4" aria-hidden="true" />
-                Update volatility
-              </Button>
-            </form>
-          </Card>
+                <form
+                  className="space-y-4"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void setUnderlyingVolatility(
+                      view.portfolio.id,
+                      underlying.symbol,
+                      Number(volatility) / 100,
+                    ).catch(() => undefined);
+                  }}
+                >
+                  <Field label="Annual volatility (%)">
+                    <Input
+                      value={volatility}
+                      onChange={(event) => setVolatility(event.target.value)}
+                      inputMode="decimal"
+                    />
+                  </Field>
+                  <Button
+                    type="submit"
+                    variant="secondary"
+                    className="w-full"
+                    disabled={!active || busy}
+                  >
+                    <Waves className="h-4 w-4" aria-hidden="true" />
+                    Append volatility change
+                  </Button>
+                </form>
+              </Card>
+            </>
+          )}
 
           <EducationNote
-            title="Geometric Brownian motion"
-            beginner="Each advance creates a fictional daily move from the current price and the asset's volatility. The same saved seed recreates the same path."
-            advanced="The model uses log returns with zero drift, ACT/365, and a persisted xorshift32 random state. Existing quote dates are reused rather than silently regenerated."
+            title={manualSource ? 'Observed stock data' : 'Geometric Brownian motion'}
+            beginner={
+              manualSource
+                ? 'Enter stock prices you obtained yourself. OptionsLab stores the date and currency, but does not fetch, verify, or update them.'
+                : "Each fictional advance creates a daily move from the current price and the asset's volatility. The same saved seed recreates the same path."
+            }
+            advanced={
+              manualSource
+                ? 'Manual observations drive valuation at the latest as-of date on or before simulation time. They are not live market quotes, and option premiums remain Black-Scholes model outputs.'
+                : 'The fictional model uses log returns with zero drift, ACT/365, and a persisted xorshift32 random state. Existing quote dates are retained and never regenerated.'
+            }
             mode={displayMode}
           />
         </div>
@@ -439,11 +702,17 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
       <Card>
         <CardHeading
           title="Portfolio-local underlyings"
-          description="All assets and quote histories are scoped to this experiment."
+          description="Fictional simulation and user-entered observations stay isolated by experiment."
         />
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {view.underlyings.map((candidate) => {
             const candidateQuote = latest.get(candidate.symbol);
+            const candidateStaleDays = candidateQuote
+              ? Math.max(
+                  0,
+                  daysBetween(candidateQuote.date, view.portfolio.simulationDate),
+                )
+              : 0;
             return (
               <button
                 type="button"
@@ -457,13 +726,29 @@ function MarketWorkspace({ view }: { view: PortfolioView }) {
               >
                 <div className="flex items-center justify-between">
                   <span className="font-black">{candidate.symbol}</span>
-                  <Dices className="h-4 w-4 text-[var(--muted)]" aria-hidden="true" />
+                  {candidate.source === 'manual' ? (
+                    <UserRound
+                      className="h-4 w-4 text-[var(--muted)]"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Dices className="h-4 w-4 text-[var(--muted)]" aria-hidden="true" />
+                  )}
                 </div>
                 <p className="mt-1 text-sm text-[var(--muted)]">{candidate.name}</p>
                 <p className="mt-3 text-lg font-bold">
-                  {candidateQuote ? formatMoney(candidateQuote.priceCents) : 'No quote'}
+                  {candidateQuote
+                    ? formatMoney(candidateQuote.priceCents, candidate.currency)
+                    : 'No quote'}
                 </p>
                 <p className="text-xs text-[var(--muted)]">
+                  {candidate.source === 'manual'
+                    ? `User-entered · ${candidateQuote?.date ?? 'no date'}${
+                        candidateStaleDays > 0 ? ` · ${candidateStaleDays}d stale` : ''
+                      }`
+                    : 'Fictional simulated source'}
+                </p>
+                <p className="mt-1 text-xs text-[var(--muted)]">
                   {(candidate.annualVolatility * 100).toFixed(0)}% model volatility
                 </p>
               </button>
@@ -488,13 +773,13 @@ export function MarketPage() {
     return (
       <>
         <PageHeader
-          eyebrow="Market simulator"
-          title="Deterministic fictional prices"
-          description="Create an experiment to get portfolio-local underlyings, quote history, RNG state, and clock controls."
+          eyebrow="Market data lab"
+          title="Fictional or user-entered stock data"
+          description="Create an experiment to use deterministic fictional underlyings or append manually entered real-world observations."
         />
         <EmptyState
           title="No market is selected"
-          description="Create or select a portfolio from Dashboard."
+          description="Create or select a portfolio from Dashboard. No external market-data calls are used."
         />
       </>
     );
@@ -503,9 +788,9 @@ export function MarketPage() {
   return (
     <>
       <PageHeader
-        eyebrow={`${view.portfolio.timeMode} market`}
+        eyebrow={`${view.portfolio.timeMode} ${view.portfolio.currency} market`}
         title="Market lab"
-        description="Manipulate fictional prices, volatility, and time without market-data APIs. Every change remains inside this experiment."
+        description="Use local simulation or your own dated stock observations. Manual data is unverified, not live, and never FX-converted."
       />
       <MarketWorkspace key={view.portfolio.id} view={view} />
     </>

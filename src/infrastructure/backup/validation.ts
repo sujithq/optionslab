@@ -8,9 +8,9 @@ import {
 } from '../../domain/constants';
 import { compareIsoDates } from '../../domain/dates';
 import { FinancialInvariantError, ValidationError } from '../../domain/errors';
+import { latestQuoteOnOrBefore } from '../../domain/market/quotes';
 import type {
   LedgerTransaction,
-  MarketQuote,
   OptionContract,
   Portfolio,
   PortfolioProjection,
@@ -60,7 +60,8 @@ function matchingContract(left: OptionContract, right: OptionContract): boolean 
     left.optionType === right.optionType &&
     left.strikeCents === right.strikeCents &&
     left.expirationDate === right.expirationDate &&
-    left.multiplier === right.multiplier
+    left.multiplier === right.multiplier &&
+    left.currency === right.currency
   );
 }
 
@@ -92,26 +93,98 @@ function matchingPosition(
   );
 }
 
-function latestQuoteOnOrBefore(
-  quotes: MarketQuote[],
-  portfolioId: string,
-  symbol: string,
-  date: string,
-): MarketQuote | undefined {
-  let latest: MarketQuote | undefined;
-  for (const quote of quotes) {
-    if (
-      quote.portfolioId !== portfolioId ||
-      quote.symbol !== symbol ||
-      compareIsoDates(quote.date, date) > 0
-    ) {
-      continue;
-    }
-    if (!latest || compareIsoDates(quote.date, latest.date) > 0) {
-      latest = quote;
+function migrateVersionZero(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(raw.data)) {
+    throw new ValidationError('Legacy backup data is missing.');
+  }
+  const settings = isRecord(raw.data.settings)
+    ? Object.entries(raw.data.settings).map(([key, value]) => ({
+        key,
+        value,
+      }))
+    : raw.data.settings;
+  return {
+    ...raw,
+    schemaVersion: 1,
+    applicationVersion: APPLICATION_VERSION,
+    data: {
+      ...raw.data,
+      positions: raw.data.positions ?? [],
+      settings,
+    },
+  };
+}
+
+function migrateRecordArray(
+  value: unknown,
+  migrate: (row: Record<string, unknown>) => Record<string, unknown>,
+): unknown {
+  if (!Array.isArray(value)) {
+    return value;
+  }
+  return value.map((row: unknown) => (isRecord(row) ? migrate(row) : row));
+}
+
+function migrateVersionOne(raw: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(raw.data)) {
+    throw new ValidationError('Backup data must be a JSON object.');
+  }
+  const portfolioCurrencies = new Map<string, unknown>();
+  if (Array.isArray(raw.data.portfolios)) {
+    for (const value of raw.data.portfolios) {
+      if (isRecord(value) && typeof value.id === 'string') {
+        portfolioCurrencies.set(value.id, value.currency ?? 'EUR');
+      }
     }
   }
-  return latest;
+  const currencyFor = (portfolioId: unknown): unknown =>
+    typeof portfolioId === 'string'
+      ? (portfolioCurrencies.get(portfolioId) ?? 'EUR')
+      : 'EUR';
+
+  const migrateContract = (contract: unknown): unknown =>
+    isRecord(contract)
+      ? { ...contract, currency: contract.currency ?? 'EUR' }
+      : contract;
+  const migrateLedgerRow = (row: Record<string, unknown>) => ({
+    ...row,
+    currency: row.currency ?? currencyFor(row.portfolioId),
+    ...(row.contract === undefined ? {} : { contract: migrateContract(row.contract) }),
+  });
+  const migratePosition = (row: Record<string, unknown>) => ({
+    ...row,
+    ...(row.contract === undefined ? {} : { contract: migrateContract(row.contract) }),
+  });
+
+  return {
+    ...raw,
+    schemaVersion: BACKUP_SCHEMA_VERSION,
+    applicationVersion: APPLICATION_VERSION,
+    data: {
+      ...raw.data,
+      portfolios: migrateRecordArray(raw.data.portfolios, (row) => ({
+        ...row,
+        currency: row.currency ?? 'EUR',
+      })),
+      transactions: migrateRecordArray(raw.data.transactions, migrateLedgerRow),
+      positions: migrateRecordArray(raw.data.positions, migratePosition),
+      underlyings: migrateRecordArray(raw.data.underlyings, (row) => ({
+        ...row,
+        source: row.source ?? 'simulated',
+        currency: row.currency ?? currencyFor(row.portfolioId),
+      })),
+      marketQuotes: migrateRecordArray(raw.data.marketQuotes, (row) => {
+        const source = row.source;
+        return {
+          ...row,
+          currency: row.currency ?? currencyFor(row.portfolioId),
+          provenance:
+            row.provenance ??
+            (source === 'manual' ? 'manual-scenario' : 'local-simulation'),
+        };
+      }),
+    },
+  };
 }
 
 function migrateBackup(raw: unknown): unknown {
@@ -126,25 +199,10 @@ function migrateBackup(raw: unknown): unknown {
     return raw;
   }
   if (raw.schemaVersion === 0) {
-    if (!isRecord(raw.data)) {
-      throw new ValidationError('Legacy backup data is missing.');
-    }
-    const settings = isRecord(raw.data.settings)
-      ? Object.entries(raw.data.settings).map(([key, value]) => ({
-          key,
-          value,
-        }))
-      : raw.data.settings;
-    return {
-      ...raw,
-      schemaVersion: BACKUP_SCHEMA_VERSION,
-      applicationVersion: APPLICATION_VERSION,
-      data: {
-        ...raw.data,
-        positions: raw.data.positions ?? [],
-        settings,
-      },
-    };
+    return migrateVersionOne(migrateVersionZero(raw));
+  }
+  if (raw.schemaVersion === 1) {
+    return migrateVersionOne(raw);
   }
 
   throw new ValidationError(
@@ -186,11 +244,6 @@ export function validateBackupConsistency(backup: ValidatedBackup): ValidatedBac
     underlyings,
     (row) => `${row.portfolioId}:${row.symbol}`,
     'Underlying symbols',
-  );
-  uniqueBy(
-    marketQuotes,
-    (row) => `${row.portfolioId}:${row.symbol}:${row.date}`,
-    'Market quote dates',
   );
   uniqueBy(dailySnapshots, (row) => `${row.portfolioId}:${row.date}`, 'Snapshot dates');
 
@@ -252,9 +305,12 @@ export function validateBackupConsistency(backup: ValidatedBackup): ValidatedBac
     const benchmarkFlags = portfolioUnderlyings.filter(
       (underlying) => underlying.isBenchmark,
     );
+    const benchmark = benchmarkFlags[0];
     if (
+      !benchmark ||
       benchmarkFlags.length !== 1 ||
-      benchmarkFlags[0]?.symbol !== portfolio.benchmarkSymbol
+      benchmark.symbol !== portfolio.benchmarkSymbol ||
+      benchmark.source !== 'simulated'
     ) {
       throw new ValidationError(
         `${portfolio.name} benchmark flag does not match its configuration.`,
@@ -264,6 +320,11 @@ export function validateBackupConsistency(backup: ValidatedBackup): ValidatedBac
       portfolioUnderlyings.map((underlying) => underlying.symbol),
     );
     for (const underlying of portfolioUnderlyings) {
+      if (underlying.currency !== portfolio.currency) {
+        throw new ValidationError(
+          `${underlying.symbol} currency does not match ${portfolio.name}.`,
+        );
+      }
       const currentQuote = latestQuoteOnOrBefore(
         marketQuotes,
         portfolio.id,
@@ -280,8 +341,18 @@ export function validateBackupConsistency(backup: ValidatedBackup): ValidatedBac
           `${underlying.symbol} volatility does not match its current quote.`,
         );
       }
+      if (currentQuote.currency !== portfolio.currency) {
+        throw new ValidationError(
+          `${underlying.symbol} quote currency does not match ${portfolio.name}.`,
+        );
+      }
     }
     for (const transaction of ledger) {
+      if (transaction.currency !== portfolio.currency) {
+        throw new ValidationError(
+          `Transaction ${transaction.id} currency does not match ${portfolio.name}.`,
+        );
+      }
       if (
         transaction.type !== 'INITIAL_DEPOSIT' &&
         !symbols.has(transaction.contract.underlyingSymbol)
@@ -311,6 +382,11 @@ export function validateBackupConsistency(backup: ValidatedBackup): ValidatedBac
       if (transaction.contract.multiplier !== portfolio.contractMultiplier) {
         throw new ValidationError(
           `Transaction ${transaction.id} has a contract multiplier that differs from its portfolio.`,
+        );
+      }
+      if (transaction.contract.currency !== portfolio.currency) {
+        throw new ValidationError(
+          `Transaction ${transaction.id} contract currency differs from its portfolio.`,
         );
       }
       if (
@@ -415,16 +491,43 @@ export function validateBackupConsistency(backup: ValidatedBackup): ValidatedBac
     if (!portfolio) {
       throw new ValidationError(`Quote ${quote.id} references an unknown portfolio.`);
     }
-    assertDateInPortfolio(quote.date, portfolio, `Quote ${quote.id}`);
+    if (compareIsoDates(quote.date, portfolio.simulationDate) > 0) {
+      throw new ValidationError(
+        `Quote ${quote.id} is outside the simulation range because it is later than the portfolio simulation date.`,
+      );
+    }
     if (
-      !underlyings.some(
-        (underlying) =>
-          underlying.portfolioId === quote.portfolioId &&
-          underlying.symbol === quote.symbol,
-      )
+      quote.provenance !== 'user-observation' &&
+      compareIsoDates(quote.date, portfolio.startDate) < 0
     ) {
       throw new ValidationError(
+        `Quote ${quote.id} predates ${portfolio.name} but is not a user observation.`,
+      );
+    }
+    const underlying = underlyings.find(
+      (candidate) =>
+        candidate.portfolioId === quote.portfolioId &&
+        candidate.symbol === quote.symbol,
+    );
+    if (!underlying) {
+      throw new ValidationError(
         `Quote ${quote.id} references an unknown underlying symbol.`,
+      );
+    }
+    if (
+      quote.currency !== portfolio.currency ||
+      quote.currency !== underlying.currency
+    ) {
+      throw new ValidationError(
+        `Quote ${quote.id} currency does not match its portfolio and underlying.`,
+      );
+    }
+    if (
+      (underlying.source === 'manual' && quote.provenance !== 'user-observation') ||
+      (underlying.source === 'simulated' && quote.provenance === 'user-observation')
+    ) {
+      throw new ValidationError(
+        `Quote ${quote.id} provenance does not match its underlying source.`,
       );
     }
   }

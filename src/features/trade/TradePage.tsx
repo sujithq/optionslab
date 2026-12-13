@@ -57,7 +57,7 @@ function readContractState(state: unknown): OptionContract | undefined {
     !('multiplier' in contract) ||
     typeof contract.multiplier !== 'number' ||
     !('currency' in contract) ||
-    contract.currency !== 'EUR'
+    (contract.currency !== 'EUR' && contract.currency !== 'USD')
   ) {
     return undefined;
   }
@@ -82,8 +82,14 @@ function TradeForm({
   const { buy, displayMode, busy } = useAppStore();
   const navigate = useNavigate();
   const latest = latestQuoteMap(view);
+  const draftForPortfolio =
+    draft?.currency === view.portfolio.currency &&
+    view.underlyings.some((underlying) => underlying.symbol === draft.underlyingSymbol)
+      ? draft
+      : undefined;
   const firstUnderlying = view.underlyings[0];
-  const initialUnderlying = draft?.underlyingSymbol ?? firstUnderlying?.symbol ?? '';
+  const initialUnderlying =
+    draftForPortfolio?.underlyingSymbol ?? firstUnderlying?.symbol ?? '';
   const initialPrice =
     latest.get(initialUnderlying)?.priceCents ??
     firstUnderlying?.startingPriceCents ??
@@ -93,12 +99,14 @@ function TradeForm({
     view.portfolio.endDate,
   );
   const [symbol, setSymbol] = useState(initialUnderlying);
-  const [optionType, setOptionType] = useState<OptionType>(draft?.optionType ?? 'CALL');
+  const [optionType, setOptionType] = useState<OptionType>(
+    draftForPortfolio?.optionType ?? 'CALL',
+  );
   const [expirationDate, setExpirationDate] = useState(
-    draft?.expirationDate ?? expirations[0] ?? view.portfolio.endDate,
+    draftForPortfolio?.expirationDate ?? expirations[0] ?? view.portfolio.endDate,
   );
   const [strike, setStrike] = useState(
-    minorUnitsToDecimal(draft?.strikeCents ?? initialPrice).toFixed(2),
+    minorUnitsToDecimal(draftForPortfolio?.strikeCents ?? initialPrice).toFixed(2),
   );
   const [quantity, setQuantity] = useState('1');
   const [manualPremium, setManualPremium] = useState('');
@@ -107,6 +115,18 @@ function TradeForm({
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const quote = latest.get(symbol);
+  const manualObservation = quote?.provenance === 'user-observation';
+  const staleDays = manualObservation
+    ? Math.max(0, daysBetween(quote.date, view.portfolio.simulationDate))
+    : 0;
+  const {
+    contractMultiplier,
+    currency,
+    simulationDate,
+    pricingAssumptions: { riskFreeRate, dividendYield, dayCountDays },
+  } = view.portfolio;
+  const quotePriceCents = quote?.priceCents;
+  const quoteAnnualVolatility = quote?.annualVolatility;
   const calculation = useMemo(() => {
     try {
       const strikeCents = parseMinorUnits(strike, 'strike');
@@ -116,17 +136,22 @@ function TradeForm({
           optionType,
           strikeCents,
           expirationDate,
-          view.portfolio.contractMultiplier,
+          contractMultiplier,
         ),
         underlyingSymbol: symbol,
         optionType,
         strikeCents,
         expirationDate,
-        multiplier: view.portfolio.contractMultiplier,
-        currency: view.portfolio.currency,
+        multiplier: contractMultiplier,
+        currency,
       };
       const contractCount = Number(quantity);
-      if (!quote || !Number.isSafeInteger(contractCount) || contractCount < 1) {
+      if (
+        quotePriceCents === undefined ||
+        quoteAnnualVolatility === undefined ||
+        !Number.isSafeInteger(contractCount) ||
+        contractCount < 1
+      ) {
         return null;
       }
       return {
@@ -134,11 +159,13 @@ function TradeForm({
         quantity: contractCount,
         pricing: priceContract(
           contract,
-          quote.priceCents,
-          view.portfolio.simulationDate,
+          quotePriceCents,
+          simulationDate,
           {
-            ...view.portfolio.pricingAssumptions,
-            annualVolatility: quote.annualVolatility,
+            annualVolatility: quoteAnnualVolatility,
+            riskFreeRate,
+            dividendYield,
+            dayCountDays,
           },
           contractCount,
         ),
@@ -146,7 +173,21 @@ function TradeForm({
     } catch {
       return null;
     }
-  }, [expirationDate, optionType, quantity, quote, strike, symbol, view.portfolio]);
+  }, [
+    contractMultiplier,
+    currency,
+    dayCountDays,
+    dividendYield,
+    expirationDate,
+    optionType,
+    quantity,
+    quoteAnnualVolatility,
+    quotePriceCents,
+    riskFreeRate,
+    simulationDate,
+    strike,
+    symbol,
+  ]);
 
   const manualPremiumCents = useMemo(() => {
     if (!manualPremium.trim()) {
@@ -204,13 +245,17 @@ function TradeForm({
     }
   }, [calculation, executionPremiumCents]);
   const payoffCalculation = useMemo(() => {
-    if (!calculation || executionPremiumCents === null || !quote) {
+    if (
+      !calculation ||
+      executionPremiumCents === null ||
+      quotePriceCents === undefined
+    ) {
       return { data: [], error: null };
     }
     try {
       return {
         data: Array.from({ length: 31 }, (_, index) => {
-          const priceCents = Math.round(quote.priceCents * (0.5 + index * 0.035));
+          const priceCents = Math.round(quotePriceCents * (0.5 + index * 0.035));
           return {
             price: Number((priceCents / 100).toFixed(2)),
             profitLoss: Number(
@@ -233,7 +278,7 @@ function TradeForm({
         error: 'The selected order exceeds the supported payoff range.',
       };
     }
-  }, [calculation, executionPremiumCents, quote]);
+  }, [calculation, executionPremiumCents, quotePriceCents]);
   const payoffData = payoffCalculation.data;
 
   if (view.underlyings.length === 0 || !quote) {
@@ -251,7 +296,7 @@ function TradeForm({
         <Card>
           <CardHeading
             title="Option order"
-            description="Long calls and long puts only. Prices are fictional and educational."
+            description="Long calls and long puts only. Option premiums are theoretical model values."
           />
           <form
             className="space-y-4"
@@ -302,7 +347,7 @@ function TradeForm({
                   <option value="PUT">Long put</option>
                 </Select>
               </Field>
-              <Field label="Strike (EUR)">
+              <Field label={`Strike (${view.portfolio.currency})`}>
                 <Input
                   value={strike}
                   onChange={(event) => setStrike(event.target.value)}
@@ -333,7 +378,7 @@ function TradeForm({
               </Field>
               <Field
                 label="Manual execution premium per share (optional)"
-                hint="Leave blank to use the deterministic simulated execution quote."
+                hint="Leave blank to use the theoretical Black-Scholes execution value, not a live quote."
               >
                 <Input
                   value={manualPremium}
@@ -407,8 +452,12 @@ function TradeForm({
                   <YAxis tick={{ fill: 'var(--muted)', fontSize: 11 }} />
                   <ReferenceLine y={0} stroke="var(--muted)" />
                   <Tooltip
-                    formatter={(value) => `EUR ${Number(value ?? 0).toFixed(2)}`}
-                    labelFormatter={(label) => `Underlying EUR ${Number(label ?? 0)}`}
+                    formatter={(value) =>
+                      `${view.portfolio.currency} ${Number(value ?? 0).toFixed(2)}`
+                    }
+                    labelFormatter={(label) =>
+                      `Underlying ${view.portfolio.currency} ${Number(label ?? 0)}`
+                    }
                   />
                   <Line
                     type="monotone"
@@ -429,14 +478,21 @@ function TradeForm({
         <Card>
           <CardHeading
             title="Quote and risk"
-            description={`${quote.source} quote · ${view.portfolio.simulationDate}`}
+            description={
+              manualObservation
+                ? `User-entered stock observation ${quote.date}; option value is theoretical`
+                : `Fictional ${quote.source} underlying; option value is theoretical`
+            }
           />
           {calculation ? (
             <dl className="space-y-3">
               <div className="flex justify-between gap-4">
                 <dt className="text-sm text-[var(--muted)]">Theoretical per share</dt>
                 <dd className="font-bold">
-                  {formatMoney(calculation.pricing.premiumPerShareCents)}
+                  {formatMoney(
+                    calculation.pricing.premiumPerShareCents,
+                    view.portfolio.currency,
+                  )}
                 </dd>
               </div>
               <div className="flex justify-between gap-4">
@@ -444,27 +500,34 @@ function TradeForm({
                 <dd className="font-bold">
                   {executionPremiumCents === null
                     ? 'Invalid'
-                    : formatMoney(executionPremiumCents)}
+                    : formatMoney(executionPremiumCents, view.portfolio.currency)}
                 </dd>
               </div>
               <div className="flex justify-between gap-4 border-t border-[var(--border)] pt-3">
                 <dt className="font-semibold">Total contract cost</dt>
                 <dd className="text-lg font-black text-teal-700">
-                  {totalCostCents === null ? 'Invalid' : formatMoney(totalCostCents)}
+                  {totalCostCents === null
+                    ? 'Invalid'
+                    : formatMoney(totalCostCents, view.portfolio.currency)}
                 </dd>
               </div>
               <div className="grid grid-cols-2 gap-3 pt-2">
                 <div className="rounded-xl bg-[var(--surface-2)] p-3">
                   <p className="text-xs text-[var(--muted)]">Maximum loss</p>
                   <p className="mt-1 font-bold">
-                    {totalCostCents === null ? '—' : formatMoney(totalCostCents)}
+                    {totalCostCents === null
+                      ? '—'
+                      : formatMoney(totalCostCents, view.portfolio.currency)}
                   </p>
                 </div>
                 <div className="rounded-xl bg-[var(--surface-2)] p-3">
                   <p className="text-xs text-[var(--muted)]">Break-even</p>
                   <p className="mt-1 font-bold">
                     {executionRisk
-                      ? formatMoney(executionRisk.breakEvenCents)
+                      ? formatMoney(
+                          executionRisk.breakEvenCents,
+                          view.portfolio.currency,
+                        )
                       : 'Invalid'}
                   </p>
                 </div>
@@ -474,7 +537,10 @@ function TradeForm({
                 {executionRisk?.maximumProfitCents === null
                   ? 'uncapped for a call in this educational model'
                   : executionRisk
-                    ? `${formatMoney(executionRisk.maximumProfitCents)} for this put`
+                    ? `${formatMoney(
+                        executionRisk.maximumProfitCents,
+                        view.portfolio.currency,
+                      )} for this put`
                     : 'invalid for this order'}
                 .
               </div>
@@ -482,6 +548,15 @@ function TradeForm({
           ) : (
             <p className="text-sm text-rose-600">Complete the valid option terms.</p>
           )}
+          {manualObservation ? (
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-950">
+              {symbol} uses a user-entered {view.portfolio.currency} observation as of{' '}
+              {quote.date}, not live or independently verified.
+              {staleDays > 0
+                ? ` It is ${staleDays} day${staleDays === 1 ? '' : 's'} older than simulation date ${view.portfolio.simulationDate}.`
+                : ''}
+            </div>
+          ) : null}
         </Card>
 
         <Card>
@@ -545,19 +620,20 @@ function TradeForm({
                 {calculation.contract.optionType}
               </p>
               <p className="mt-1 text-sm text-[var(--muted)]">
-                Strike {formatMoney(calculation.contract.strikeCents)} · expires{' '}
-                {calculation.contract.expirationDate}
+                Strike{' '}
+                {formatMoney(calculation.contract.strikeCents, view.portfolio.currency)}{' '}
+                · expires {calculation.contract.expirationDate}
               </p>
               <p className="mt-4 text-xs font-bold uppercase tracking-wider text-[var(--muted)]">
                 Total contract cost
               </p>
               <p className="mt-1 text-2xl font-black text-teal-700">
-                {formatMoney(totalCostCents)}
+                {formatMoney(totalCostCents, view.portfolio.currency)}
               </p>
               <p className="text-xs text-[var(--muted)]">
                 {manualPremium.trim()
                   ? 'Manual execution premium'
-                  : 'Simulated execution premium'}
+                  : 'Theoretical model execution premium'}
               </p>
             </div>
             <div className="flex justify-end gap-3">
@@ -617,7 +693,7 @@ export function TradePage() {
       <PageHeader
         eyebrow="Trade simulator"
         title="Buy a long option"
-        description="Compare theoretical and execution premiums, inspect the complete contract cost, then record the immutable trade."
+        description="Compare theoretical model and manual execution premiums. Live market quotes and external data feeds are not used."
       />
       <TradeForm
         key={`${view.portfolio.id}:${draft?.id ?? 'new'}`}

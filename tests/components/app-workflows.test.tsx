@@ -9,6 +9,7 @@ import { createExperiment } from '../../src/domain/portfolio/experiment';
 import { replayPortfolioTransactions } from '../../src/domain/portfolio/replay';
 import { createBuyToOpenTransaction } from '../../src/domain/portfolio/transactions';
 import { DashboardPage } from '../../src/features/dashboard/DashboardPage';
+import { MarketPage } from '../../src/features/market/MarketPage';
 import { OptionChainPage } from '../../src/features/chain/OptionChainPage';
 import { PortfolioPage } from '../../src/features/portfolio/PortfolioPage';
 import { TradePage } from '../../src/features/trade/TradePage';
@@ -55,6 +56,37 @@ describe('component workflows', () => {
     expect(
       screen.getByRole('button', { name: 'Create the first experiment' }),
     ).toBeEnabled();
+  });
+
+  it('creates an experiment with an explicit portfolio currency', async () => {
+    const user = userEvent.setup();
+    const createPortfolio = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({ view: null, createPortfolio, busy: false });
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>,
+    );
+
+    await user.click(
+      screen.getByRole('button', { name: 'Create the first experiment' }),
+    );
+    const dialog = screen.getByRole('dialog', {
+      name: 'Create a paper-trading experiment',
+    });
+    await user.type(within(dialog).getByLabelText('Experiment name'), 'USD lab');
+    await user.selectOptions(
+      within(dialog).getByLabelText('Portfolio currency'),
+      'USD',
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Create experiment' }));
+
+    expect(createPortfolio).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'USD lab',
+        currency: 'USD',
+      }),
+    );
   });
 
   it('opens a dashboard with reconciled cash and current positions', () => {
@@ -258,5 +290,87 @@ describe('component workflows', () => {
     );
 
     expect(screen.getByLabelText(/Expiration/)).toHaveValue('2027-04-15');
+  });
+
+  it('records an append-only user observation from the Market screen', async () => {
+    const user = userEvent.setup();
+    const base = createExperiment({
+      id: 'manual-component',
+      depositTransactionId: 'manual-component-deposit',
+      name: 'Manual component',
+      startDate: '2027-01-01',
+      timestamp: '2027-01-01T00:00:00.000Z',
+      timeMode: 'sandbox',
+      defaults: { currency: 'USD' },
+    });
+    const manualView: PortfolioView = {
+      portfolio: base.portfolio,
+      projection: replayPortfolioTransactions(base.portfolio.id, [base.deposit]),
+      transactions: [base.deposit],
+      underlyings: [
+        ...base.underlyings,
+        {
+          id: `${base.portfolio.id}:AAPL`,
+          portfolioId: base.portfolio.id,
+          symbol: 'AAPL',
+          name: 'Apple Inc.',
+          source: 'manual',
+          currency: 'USD',
+          startingPriceCents: 18_000,
+          annualVolatility: 0.3,
+          isBenchmark: false,
+          createdAt: base.portfolio.createdAt,
+        },
+      ],
+      quotes: [
+        ...base.initialQuotes,
+        {
+          id: 'manual-aapl-quote',
+          portfolioId: base.portfolio.id,
+          symbol: 'AAPL',
+          date: '2027-01-01',
+          timestamp: '2027-01-01T08:00:00.000Z',
+          observedAt: '2027-01-01T00:00:00.000Z',
+          priceCents: 18_000,
+          annualVolatility: 0.3,
+          currency: 'USD',
+          source: 'manual',
+          provenance: 'user-observation',
+        },
+      ],
+      snapshots: [],
+      journal: [],
+      simulationState: base.simulationState,
+    };
+    const recordManualObservation = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({
+      view: manualView,
+      recordManualObservation,
+      busy: false,
+    });
+    render(
+      <MemoryRouter>
+        <MarketPage />
+      </MemoryRouter>,
+    );
+
+    await user.selectOptions(screen.getByLabelText('Underlying'), 'AAPL');
+    expect(
+      screen.getByText(/user-entered USD observation as of 2027-01-01/i),
+    ).toBeVisible();
+    const price = screen.getByLabelText('Observed price (USD)');
+    await user.clear(price);
+    await user.type(price, '185.00');
+    await user.click(screen.getByRole('button', { name: 'Append observation' }));
+
+    expect(recordManualObservation).toHaveBeenCalledWith({
+      portfolioId: base.portfolio.id,
+      symbol: 'AAPL',
+      name: 'Apple Inc.',
+      currency: 'USD',
+      priceCents: 18_500,
+      annualVolatility: 0.3,
+      asOfDate: '2027-01-01',
+    });
   });
 });

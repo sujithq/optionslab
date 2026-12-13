@@ -17,7 +17,9 @@ supporting offline use.
 ## Consequences
 
 Storage and recovery are browser-scoped, so users must use backups to move data.
-Real market data and cross-device sync are future, separately reviewed decisions.
+User-entered observations are private local inputs, not fetched or verified
+market data. External market feeds and cross-device sync are future, separately
+reviewed decisions.
 
 GitHub Pages deployments use the path reported by `actions/configure-pages`.
 A configured custom domain/CNAME deploys at `/`, while repository Pages deploys

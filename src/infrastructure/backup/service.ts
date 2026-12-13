@@ -8,6 +8,7 @@ import { replayPortfolioTransactions } from '../../domain/portfolio/replay';
 import type { ValidatedBackup } from './schemas';
 import { validateBackupConsistency } from './validation';
 import type { OptionsLabDatabase } from '../persistence/database';
+import { DATABASE_VERSION } from '../persistence/database';
 
 const BACKUP_TABLES = [
   'portfolios',
@@ -41,7 +42,10 @@ function sorted<T extends { date?: string; timestamp?: string; sequence?: number
   return rows.slice().sort((left, right) => {
     const leftKey = left.date ?? left.timestamp ?? String(left.sequence ?? 0);
     const rightKey = right.date ?? right.timestamp ?? String(right.sequence ?? 0);
-    return leftKey.localeCompare(rightKey);
+    return (
+      leftKey.localeCompare(rightKey) ||
+      (left.timestamp ?? '').localeCompare(right.timestamp ?? '')
+    );
   });
 }
 
@@ -188,7 +192,7 @@ export async function replaceDatabaseFromBackup(
         ...metadata,
         { key: 'lastImportAt', value: importedAt },
         { key: 'dataChangedAt', value: importedAt },
-        { key: 'databaseVersion', value: '2' },
+        { key: 'databaseVersion', value: String(DATABASE_VERSION) },
         { key: 'applicationVersion', value: APPLICATION_VERSION },
       ]);
       if (backup.data.simulationState.length) {

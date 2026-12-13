@@ -9,6 +9,7 @@ import type {
   SimulationState,
   Underlying,
   PricingAssumptions,
+  Currency,
 } from '../../domain/models';
 
 export interface PortfolioView {
@@ -36,11 +37,40 @@ export interface MarketQuoteInput {
   priceCents: number;
 }
 
+export interface AddSimulatedUnderlyingInput {
+  portfolioId: string;
+  symbol: string;
+  name: string;
+  startingPriceCents: number;
+  annualVolatility: number;
+}
+
+export interface AddManualUnderlyingInput {
+  portfolioId: string;
+  symbol: string;
+  name: string;
+  currency: Currency;
+  priceCents: number;
+  annualVolatility: number;
+  asOfDate: string;
+}
+
+export interface RecordManualQuoteInput {
+  portfolioId: string;
+  symbol: string;
+  name: string;
+  currency: Currency;
+  priceCents: number;
+  annualVolatility: number;
+  asOfDate: string;
+}
+
 export interface CreateExperimentSettings {
   name: string;
   timeMode?: 'calendar' | 'sandbox' | undefined;
   startingCapitalCents?: number | undefined;
   durationMonths?: number | undefined;
+  currency?: Currency | undefined;
   pricingAssumptions?: Partial<PricingAssumptions> | undefined;
 }
 

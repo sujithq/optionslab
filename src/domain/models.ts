@@ -1,8 +1,11 @@
-export type Currency = 'EUR';
+export type Currency = 'EUR' | 'USD';
 export type OptionType = 'CALL' | 'PUT';
 export type PortfolioStatus = 'active' | 'paused' | 'completed' | 'archived';
 export type TimeMode = 'calendar' | 'sandbox';
 export type QuoteSource = 'simulated' | 'manual' | 'theoretical';
+export type UnderlyingSource = 'simulated' | 'manual';
+export type QuoteProvenance =
+  'local-simulation' | 'manual-scenario' | 'user-observation';
 export type PremiumSource = QuoteSource | 'settlement';
 export type DisplayMode = 'beginner' | 'advanced';
 export type ThemePreference = 'system' | 'light' | 'dark';
@@ -154,6 +157,8 @@ export interface Underlying {
   portfolioId: string;
   symbol: string;
   name: string;
+  source: UnderlyingSource;
+  currency: Currency;
   startingPriceCents: number;
   annualVolatility: number;
   isBenchmark: boolean;
@@ -166,9 +171,12 @@ export interface MarketQuote {
   symbol: string;
   date: string;
   timestamp: string;
+  observedAt?: string | undefined;
   priceCents: number;
   annualVolatility: number;
+  currency: Currency;
   source: QuoteSource;
+  provenance: QuoteProvenance;
 }
 
 export interface OptionQuote {

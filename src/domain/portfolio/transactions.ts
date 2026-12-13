@@ -56,6 +56,9 @@ function assertContractForPortfolio(
   ) {
     throw new ValidationError('Contract multiplier must match the portfolio setting.');
   }
+  if (contract.currency !== portfolio.currency) {
+    throw new ValidationError('Contract currency must match the portfolio currency.');
+  }
 }
 
 function assertPositiveQuantity(quantity: number): void {

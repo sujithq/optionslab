@@ -1,10 +1,13 @@
 import { create } from 'zustand';
 
 import type {
+  AddManualUnderlyingInput,
+  AddSimulatedUnderlyingInput,
   CreateExperimentSettings,
   JournalDraft,
   MarketQuoteInput,
   PortfolioView,
+  RecordManualQuoteInput,
   TradeInput,
 } from '../application/services/types';
 import {
@@ -57,13 +60,9 @@ interface AppStoreState {
     symbol: string,
     volatility: number,
   ) => Promise<void>;
-  addUnderlying: (input: {
-    portfolioId: string;
-    symbol: string;
-    name: string;
-    startingPriceCents: number;
-    annualVolatility: number;
-  }) => Promise<void>;
+  addUnderlying: (input: AddSimulatedUnderlyingInput) => Promise<void>;
+  addManualUnderlying: (input: AddManualUnderlyingInput) => Promise<void>;
+  recordManualObservation: (input: RecordManualQuoteInput) => Promise<void>;
   saveJournal: (draft: JournalDraft) => Promise<void>;
   transitionPortfolio: (
     portfolioId: string,
@@ -265,6 +264,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     },
     addUnderlying(input) {
       return perform(() => optionsLabService.addUnderlying(input));
+    },
+    addManualUnderlying(input) {
+      return perform(() => optionsLabService.addManualUnderlying(input));
+    },
+    recordManualObservation(input) {
+      return perform(() => optionsLabService.recordManualObservation(input));
     },
     saveJournal(draft) {
       return perform(() => optionsLabService.saveJournalEntry(draft));

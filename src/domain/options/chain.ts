@@ -56,6 +56,9 @@ export function buildOptionChain(
   if (expirationDate < valuationDate || underlying.portfolioId !== portfolio.id) {
     throw new ValidationError('Option chain identifiers or dates are inconsistent.');
   }
+  if (underlying.currency !== portfolio.currency) {
+    throw new ValidationError('Underlying currency must match the portfolio.');
+  }
 
   const step = strikeIncrement(underlyingPriceCents);
   const rows = Array.from({ length: 7 }, (_, index) => index - 3).map(

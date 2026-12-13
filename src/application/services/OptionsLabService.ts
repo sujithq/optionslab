@@ -5,11 +5,20 @@ import {
   calculatePortfolioMetrics,
   createDailySnapshot,
 } from '../../domain/analytics/portfolio';
-import { MAX_SAFE_MINOR_UNITS } from '../../domain/constants';
+import { MAX_SAFE_MINOR_UNITS, isSupportedCurrency } from '../../domain/constants';
 import { addCalendarMonths, addDays, compareIsoDates } from '../../domain/dates';
 import type { Clock } from '../../domain/dates';
 import { SystemClock } from '../../domain/dates';
 import { FinancialInvariantError, ValidationError } from '../../domain/errors';
+import {
+  normalizeManualTicker,
+  observationTimestamp,
+} from '../../domain/market/observations';
+import {
+  compareMarketQuotes,
+  latestQuoteOnOrBefore,
+  nextAppendQuoteTimestamp,
+} from '../../domain/market/quotes';
 import { simulateNextUnderlyingQuote } from '../../domain/market/simulation';
 import type {
   DailySnapshot,
@@ -46,14 +55,18 @@ import {
 } from '../../infrastructure/backup/service';
 import {
   createOptionsLabDatabase,
+  DATABASE_VERSION,
   initializeDatabase,
   type OptionsLabDatabase,
 } from '../../infrastructure/persistence/database';
 import type {
+  AddManualUnderlyingInput,
+  AddSimulatedUnderlyingInput,
   CreateExperimentSettings,
   JournalDraft,
   MarketQuoteInput,
   PortfolioView,
+  RecordManualQuoteInput,
   TradeInput,
 } from './types';
 
@@ -77,7 +90,7 @@ function latestQuotes(
   const sorted = quotes
     .filter((quote) => compareIsoDates(quote.date, date) <= 0)
     .slice()
-    .sort((left, right) => left.date.localeCompare(right.date));
+    .sort(compareMarketQuotes);
   for (const quote of sorted) {
     latest.set(quote.symbol, quote);
   }
@@ -191,7 +204,7 @@ export class OptionsLabService {
           projection: replayPortfolioTransactions(portfolioId, transactions),
           transactions,
           underlyings,
-          quotes,
+          quotes: quotes.slice().sort(compareMarketQuotes),
           snapshots,
           journal,
           simulationState: requireSimulationState(simulationState, portfolioId),
@@ -210,6 +223,7 @@ export class OptionsLabService {
       ...(settings.durationMonths !== undefined
         ? { durationMonths: settings.durationMonths }
         : {}),
+      ...(settings.currency !== undefined ? { currency: settings.currency } : {}),
     };
     const created = createExperiment({
       id,
@@ -294,13 +308,40 @@ export class OptionsLabService {
     const quotes = await this.database.marketQuotes
       .where('portfolioId')
       .equals(portfolioId)
-      .and((quote) => quote.symbol === symbol && quote.date <= date)
-      .sortBy('date');
-    const quote = quotes.at(-1);
+      .and((quote) => quote.symbol === symbol)
+      .toArray();
+    const quote = latestQuoteOnOrBefore(quotes, portfolioId, symbol, date);
     if (!quote) {
-      throw new ValidationError(`${symbol} has no simulated market quote for ${date}.`);
+      throw new ValidationError(`${symbol} has no market quote for ${date}.`);
     }
     return quote;
+  }
+
+  private async currentMarket(
+    portfolio: Portfolio,
+    symbol: string,
+  ): Promise<{ underlying: Underlying; quote: MarketQuote }> {
+    const underlying = await this.database.underlyings
+      .where('[portfolioId+symbol]')
+      .equals([portfolio.id, symbol])
+      .first();
+    if (!underlying) {
+      throw new ValidationError(`Unknown underlying ${symbol}.`);
+    }
+    const quote = await this.currentQuote(
+      portfolio.id,
+      symbol,
+      portfolio.simulationDate,
+    );
+    if (
+      underlying.currency !== portfolio.currency ||
+      quote.currency !== portfolio.currency
+    ) {
+      throw new ValidationError(
+        `${symbol} currency does not match the portfolio currency.`,
+      );
+    }
+    return { underlying, quote };
   }
 
   async buyOption(input: TradeInput): Promise<void> {
@@ -311,6 +352,7 @@ export class OptionsLabService {
         this.database.portfolios,
         this.database.transactions,
         this.database.positions,
+        this.database.underlyings,
         this.database.marketQuotes,
         this.database.metadata,
       ],
@@ -324,10 +366,9 @@ export class OptionsLabService {
             'The selected contract expires beyond this experiment.',
           );
         }
-        const quote = await this.currentQuote(
-          portfolio.id,
+        const { quote } = await this.currentMarket(
+          portfolio,
           input.contract.underlyingSymbol,
-          portfolio.simulationDate,
         );
         const theoretical = priceContract(
           input.contract,
@@ -350,7 +391,7 @@ export class OptionsLabService {
           premiumPerShareCents:
             input.manualPremiumPerShareCents ?? theoretical.premiumPerShareCents,
           executionPremiumSource:
-            input.manualPremiumPerShareCents === undefined ? 'simulated' : 'manual',
+            input.manualPremiumPerShareCents === undefined ? 'theoretical' : 'manual',
           theoreticalPremiumPerShareCents: theoretical.premiumPerShareCents,
           ...(input.notes ? { notes: input.notes } : {}),
         });
@@ -376,6 +417,7 @@ export class OptionsLabService {
         this.database.portfolios,
         this.database.transactions,
         this.database.positions,
+        this.database.underlyings,
         this.database.marketQuotes,
         this.database.metadata,
       ],
@@ -384,10 +426,9 @@ export class OptionsLabService {
           input.portfolioId,
         );
         assertActive(portfolio);
-        const quote = await this.currentQuote(
-          portfolio.id,
+        const { quote } = await this.currentMarket(
+          portfolio,
           input.contract.underlyingSymbol,
-          portfolio.simulationDate,
         );
         const theoretical = priceContract(
           input.contract,
@@ -410,7 +451,7 @@ export class OptionsLabService {
           premiumPerShareCents:
             input.manualPremiumPerShareCents ?? theoretical.premiumPerShareCents,
           executionPremiumSource:
-            input.manualPremiumPerShareCents === undefined ? 'simulated' : 'manual',
+            input.manualPremiumPerShareCents === undefined ? 'theoretical' : 'manual',
           theoreticalPremiumPerShareCents: theoretical.premiumPerShareCents,
           settlementKey: `sell:${portfolio.id}:${this.idFactory()}`,
           ...(input.notes ? { notes: input.notes } : {}),
@@ -437,6 +478,7 @@ export class OptionsLabService {
         this.database.portfolios,
         this.database.transactions,
         this.database.positions,
+        this.database.underlyings,
         this.database.marketQuotes,
         this.database.metadata,
       ],
@@ -445,10 +487,9 @@ export class OptionsLabService {
           input.portfolioId,
         );
         assertActive(portfolio);
-        const quote = await this.currentQuote(
-          portfolio.id,
+        const { quote } = await this.currentMarket(
+          portfolio,
           input.contract.underlyingSymbol,
-          portfolio.simulationDate,
         );
         const intrinsic = optionIntrinsicValueCents(quote.priceCents, input.contract);
         const transaction = createExerciseTransaction({
@@ -582,6 +623,14 @@ export class OptionsLabService {
           const nextDate = addDays(evolvingPortfolio.simulationDate, 1);
           const currentQuotes = latestQuotes(quotes, evolvingPortfolio.simulationDate);
           for (const underlying of underlyings) {
+            if (underlying.source === 'manual') {
+              if (!currentQuotes.has(underlying.symbol)) {
+                throw new FinancialInvariantError(
+                  `Missing observation history for ${underlying.symbol}.`,
+                );
+              }
+              continue;
+            }
             const existing = quotes.find(
               (quote) => quote.symbol === underlying.symbol && quote.date === nextDate,
             );
@@ -710,6 +759,11 @@ export class OptionsLabService {
         if (!underlying) {
           throw new ValidationError(`Unknown underlying ${input.symbol}.`);
         }
+        if (underlying.source !== 'simulated') {
+          throw new ValidationError(
+            'Record a dated observation for manual stock underlyings.',
+          );
+        }
         if (
           !Number.isSafeInteger(input.priceCents) ||
           input.priceCents <= 0 ||
@@ -717,15 +771,26 @@ export class OptionsLabService {
         ) {
           throw new ValidationError('Underlying price must be positive integer cents.');
         }
-        await this.database.marketQuotes.put({
-          id: `${portfolio.id}:${underlying.symbol}:${portfolio.simulationDate}`,
+        const currentQuote = await this.currentQuote(
+          portfolio.id,
+          underlying.symbol,
+          portfolio.simulationDate,
+        );
+        await this.database.marketQuotes.add({
+          id: this.idFactory(),
           portfolioId: portfolio.id,
           symbol: underlying.symbol,
           date: portfolio.simulationDate,
-          timestamp,
+          timestamp: nextAppendQuoteTimestamp(
+            portfolio.simulationDate,
+            timestamp,
+            currentQuote,
+          ),
+          currency: portfolio.currency,
           priceCents: input.priceCents,
           annualVolatility: underlying.annualVolatility,
           source: 'manual',
+          provenance: 'manual-scenario',
         });
         await this.database.portfolios.update(portfolio.id, {
           updatedAt: timestamp,
@@ -762,24 +827,47 @@ export class OptionsLabService {
           throw new ValidationError(`Portfolio ${portfolioId} was not found.`);
         }
         assertActive(portfolio);
+        const normalizedSymbol = symbol.trim().toUpperCase();
         const underlying = await this.database.underlyings
           .where('[portfolioId+symbol]')
-          .equals([portfolioId, symbol])
+          .equals([portfolioId, normalizedSymbol])
           .first();
         if (!underlying) {
-          throw new ValidationError(`Unknown underlying ${symbol}.`);
+          throw new ValidationError(`Unknown underlying ${normalizedSymbol}.`);
+        }
+        if (underlying.source !== 'simulated') {
+          throw new ValidationError(
+            'Update manual stock volatility by recording a new dated observation.',
+          );
         }
         await this.database.underlyings.update(underlying.id, {
           annualVolatility,
         });
         const quote = await this.currentQuote(
           portfolioId,
-          symbol,
+          normalizedSymbol,
           portfolio.simulationDate,
         );
-        await this.database.marketQuotes.update(quote.id, {
+        if (quote.currency !== portfolio.currency) {
+          throw new ValidationError(
+            'Underlying quote currency does not match the portfolio.',
+          );
+        }
+        await this.database.marketQuotes.add({
+          id: this.idFactory(),
+          portfolioId,
+          symbol: normalizedSymbol,
+          date: portfolio.simulationDate,
+          timestamp: nextAppendQuoteTimestamp(
+            portfolio.simulationDate,
+            timestamp,
+            quote,
+          ),
+          currency: portfolio.currency,
+          priceCents: quote.priceCents,
           annualVolatility,
-          timestamp,
+          source: 'manual',
+          provenance: 'manual-scenario',
         });
         await this.database.portfolios.update(portfolioId, {
           updatedAt: timestamp,
@@ -789,13 +877,7 @@ export class OptionsLabService {
     );
   }
 
-  async addUnderlying(input: {
-    portfolioId: string;
-    symbol: string;
-    name: string;
-    startingPriceCents: number;
-    annualVolatility: number;
-  }): Promise<void> {
+  async addUnderlying(input: AddSimulatedUnderlyingInput): Promise<void> {
     const timestamp = this.now();
     const symbol = input.symbol.trim().toUpperCase();
     await this.database.transaction(
@@ -837,6 +919,8 @@ export class OptionsLabService {
           portfolioId: portfolio.id,
           symbol,
           name: input.name.trim(),
+          source: 'simulated',
+          currency: portfolio.currency,
           startingPriceCents: input.startingPriceCents,
           annualVolatility: input.annualVolatility,
           isBenchmark: false,
@@ -844,14 +928,206 @@ export class OptionsLabService {
         };
         await this.database.underlyings.add(underlying);
         await this.database.marketQuotes.add({
-          id: `${portfolio.id}:${symbol}:${portfolio.simulationDate}`,
+          id: this.idFactory(),
           portfolioId: portfolio.id,
           symbol,
           date: portfolio.simulationDate,
           timestamp,
+          currency: portfolio.currency,
           priceCents: input.startingPriceCents,
           annualVolatility: input.annualVolatility,
           source: 'manual',
+          provenance: 'manual-scenario',
+        });
+        await this.database.portfolios.update(portfolio.id, {
+          updatedAt: timestamp,
+        });
+        await this.markDataChanged(timestamp);
+      },
+    );
+  }
+
+  async addManualUnderlying(input: AddManualUnderlyingInput): Promise<void> {
+    const timestamp = this.now();
+    await this.database.transaction(
+      'rw',
+      [
+        this.database.portfolios,
+        this.database.underlyings,
+        this.database.marketQuotes,
+        this.database.metadata,
+      ],
+      async () => {
+        const portfolio = await this.database.portfolios.get(input.portfolioId);
+        if (!portfolio) {
+          throw new ValidationError(`Portfolio ${input.portfolioId} was not found.`);
+        }
+        assertActive(portfolio);
+        const symbol = normalizeManualTicker(input.symbol);
+        if (!input.name.trim()) {
+          throw new ValidationError('Company or display name is required.');
+        }
+        if (!isSupportedCurrency(input.currency)) {
+          throw new ValidationError('Observation currency is not supported.');
+        }
+        if (input.currency !== portfolio.currency) {
+          throw new ValidationError(
+            `Quote currency ${input.currency} does not match portfolio currency ${portfolio.currency}; no FX conversion is applied.`,
+          );
+        }
+        if (
+          !Number.isSafeInteger(input.priceCents) ||
+          input.priceCents <= 0 ||
+          input.priceCents > MAX_SAFE_MINOR_UNITS
+        ) {
+          throw new ValidationError('Observed price must be positive integer cents.');
+        }
+        if (
+          !Number.isFinite(input.annualVolatility) ||
+          input.annualVolatility < 0 ||
+          input.annualVolatility > 5
+        ) {
+          throw new ValidationError('Model volatility must be between 0 and 5.');
+        }
+        const observedAt = observationTimestamp(input.asOfDate);
+        if (compareIsoDates(input.asOfDate, portfolio.simulationDate) > 0) {
+          throw new ValidationError(
+            'Observation date cannot be later than the portfolio simulation date.',
+          );
+        }
+        const existing = await this.database.underlyings
+          .where('[portfolioId+symbol]')
+          .equals([portfolio.id, symbol])
+          .first();
+        if (existing) {
+          throw new ValidationError(`${symbol} already exists in this experiment.`);
+        }
+        const underlying: Underlying = {
+          id: `${portfolio.id}:${symbol}`,
+          portfolioId: portfolio.id,
+          symbol,
+          name: input.name.trim(),
+          source: 'manual',
+          currency: input.currency,
+          startingPriceCents: input.priceCents,
+          annualVolatility: input.annualVolatility,
+          isBenchmark: false,
+          createdAt: timestamp,
+        };
+        await this.database.underlyings.add(underlying);
+        await this.database.marketQuotes.add({
+          id: this.idFactory(),
+          portfolioId: portfolio.id,
+          symbol,
+          date: input.asOfDate,
+          timestamp,
+          observedAt,
+          currency: input.currency,
+          priceCents: input.priceCents,
+          annualVolatility: input.annualVolatility,
+          source: 'manual',
+          provenance: 'user-observation',
+        });
+        await this.database.portfolios.update(portfolio.id, {
+          updatedAt: timestamp,
+        });
+        await this.markDataChanged(timestamp);
+      },
+    );
+  }
+
+  async recordManualObservation(input: RecordManualQuoteInput): Promise<void> {
+    const timestamp = this.now();
+    await this.database.transaction(
+      'rw',
+      [
+        this.database.portfolios,
+        this.database.underlyings,
+        this.database.marketQuotes,
+        this.database.metadata,
+      ],
+      async () => {
+        const portfolio = await this.database.portfolios.get(input.portfolioId);
+        if (!portfolio) {
+          throw new ValidationError(`Portfolio ${input.portfolioId} was not found.`);
+        }
+        assertActive(portfolio);
+        const symbol = normalizeManualTicker(input.symbol);
+        const underlying = await this.database.underlyings
+          .where('[portfolioId+symbol]')
+          .equals([portfolio.id, symbol])
+          .first();
+        if (!underlying || underlying.source !== 'manual') {
+          throw new ValidationError(
+            `${symbol} is not a manual-observation underlying in this portfolio.`,
+          );
+        }
+        if (!input.name.trim()) {
+          throw new ValidationError('Company or display name is required.');
+        }
+        if (
+          !isSupportedCurrency(input.currency) ||
+          input.currency !== portfolio.currency ||
+          input.currency !== underlying.currency
+        ) {
+          throw new ValidationError(
+            `${symbol} observation currency must match the portfolio; no FX conversion is applied.`,
+          );
+        }
+        if (
+          !Number.isSafeInteger(input.priceCents) ||
+          input.priceCents <= 0 ||
+          input.priceCents > MAX_SAFE_MINOR_UNITS
+        ) {
+          throw new ValidationError('Observed price must be positive integer cents.');
+        }
+        if (
+          !Number.isFinite(input.annualVolatility) ||
+          input.annualVolatility < 0 ||
+          input.annualVolatility > 5
+        ) {
+          throw new ValidationError('Model volatility must be between 0 and 5.');
+        }
+        const observedAt = observationTimestamp(input.asOfDate);
+        if (compareIsoDates(input.asOfDate, portfolio.simulationDate) > 0) {
+          throw new ValidationError(
+            'Observation date cannot be later than the portfolio simulation date.',
+          );
+        }
+        const latest = await this.currentQuote(
+          portfolio.id,
+          symbol,
+          portfolio.simulationDate,
+        );
+        if (compareIsoDates(input.asOfDate, latest.date) < 0) {
+          throw new ValidationError(
+            'New observation dates cannot precede the latest recorded observation.',
+          );
+        }
+        const entryTimestamp = nextAppendQuoteTimestamp(
+          input.asOfDate,
+          timestamp,
+          latest,
+        );
+        await this.database.underlyings.update(underlying.id, {
+          name: input.name.trim(),
+          annualVolatility: input.annualVolatility,
+        });
+        await this.database.marketQuotes.add({
+          id: this.idFactory(),
+          portfolioId: portfolio.id,
+          symbol,
+          date: input.asOfDate,
+          timestamp: entryTimestamp,
+          observedAt,
+          currency: input.currency,
+          priceCents: input.priceCents,
+          annualVolatility: input.annualVolatility,
+          source: 'manual',
+          provenance: 'user-observation',
+        });
+        await this.database.portfolios.update(portfolio.id, {
+          updatedAt: timestamp,
         });
         await this.markDataChanged(timestamp);
       },
@@ -1084,7 +1360,7 @@ export class OptionsLabService {
         }
         await this.database.metadata.bulkPut([
           { key: 'dataChangedAt', value: timestamp },
-          { key: 'databaseVersion', value: '2' },
+          { key: 'databaseVersion', value: String(DATABASE_VERSION) },
           { key: 'applicationVersion', value: '0.1.0' },
         ]);
       },

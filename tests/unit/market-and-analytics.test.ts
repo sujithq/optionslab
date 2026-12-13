@@ -18,6 +18,7 @@ import type {
   PortfolioProjection,
   PositionProjection,
   RealizedTrade,
+  Underlying,
 } from '../../src/domain/models';
 import { buildCompletedReport } from '../../src/domain/portfolio/completion';
 
@@ -120,6 +121,8 @@ describe('option chain and analytics', () => {
         portfolioId: portfolio.id,
         symbol: 'TECH',
         name: 'Technology Lab',
+        source: 'simulated',
+        currency: 'EUR',
         startingPriceCents: 10_000,
         annualVolatility: 0.25,
         isBenchmark: true,
@@ -138,11 +141,13 @@ describe('option chain and analytics', () => {
   });
 
   it('uses each underlying volatility for chain and position pricing', () => {
-    const underlying = {
+    const underlying: Underlying = {
       id: 'portfolio-a:TECH',
       portfolioId: portfolio.id,
       symbol: 'TECH',
       name: 'Technology Lab',
+      source: 'simulated',
+      currency: 'EUR',
       startingPriceCents: 10_000,
       annualVolatility: 0.45,
       isBenchmark: true,

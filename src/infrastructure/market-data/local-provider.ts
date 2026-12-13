@@ -1,4 +1,5 @@
 import type { MarketDataProvider } from '../../domain/market/provider';
+import { compareMarketQuotes, latestQuoteOnOrBefore } from '../../domain/market/quotes';
 import type { MarketQuote, OptionContract, OptionQuote } from '../../domain/models';
 import { priceContract } from '../../domain/options/pricing';
 import type { OptionsLabDatabase } from '../persistence/database';
@@ -17,9 +18,9 @@ export class LocalMarketDataProvider implements MarketDataProvider {
     const quotes = await this.database.marketQuotes
       .where('portfolioId')
       .equals(portfolioId)
-      .and((quote) => quote.symbol === symbol && quote.date <= date)
-      .sortBy('date');
-    return quotes.at(-1);
+      .and((quote) => quote.symbol === symbol)
+      .toArray();
+    return latestQuoteOnOrBefore(quotes, portfolioId, symbol, date);
   }
 
   async getOptionQuote(
@@ -49,20 +50,21 @@ export class LocalMarketDataProvider implements MarketDataProvider {
     };
   }
 
-  getHistoricalQuotes(
+  async getHistoricalQuotes(
     portfolioId: string,
     symbol: string,
     fromDate: string,
     toDate: string,
   ): Promise<MarketQuote[]> {
-    return this.database.marketQuotes
+    const quotes = await this.database.marketQuotes
       .where('portfolioId')
       .equals(portfolioId)
       .and(
         (quote) =>
           quote.symbol === symbol && quote.date >= fromDate && quote.date <= toDate,
       )
-      .sortBy('date');
+      .toArray();
+    return quotes.slice().sort(compareMarketQuotes);
   }
 }
 
@@ -81,6 +83,17 @@ export class ManualMarketDataProvider extends LocalMarketDataProvider {
     date: string,
   ): Promise<MarketQuote | undefined> {
     const quote = await super.getUnderlyingQuote(portfolioId, symbol, date);
-    return quote?.source === 'manual' ? quote : undefined;
+    return quote?.provenance === 'user-observation' ? quote : undefined;
+  }
+
+  override async getHistoricalQuotes(
+    portfolioId: string,
+    symbol: string,
+    fromDate: string,
+    toDate: string,
+  ): Promise<MarketQuote[]> {
+    return (
+      await super.getHistoricalQuotes(portfolioId, symbol, fromDate, toDate)
+    ).filter((quote) => quote.provenance === 'user-observation');
   }
 }

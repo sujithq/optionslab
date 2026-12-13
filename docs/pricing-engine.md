@@ -36,6 +36,11 @@ respectively.
 - Current underlying volatility drives chains, executions, position marks, and
   the local simulated price process; portfolio defaults initialize new
   experiments rather than overriding later per-underlying changes.
+- Manual user observations carry their own dated price and model-volatility
+  assumption. The latest observation on or before simulation time feeds the
+  same theoretical model; it is not treated as a live exchange option quote.
+- Portfolio, underlying, quote, and contract currencies must agree. No FX rate
+  or currency conversion enters valuation.
 - NaN, infinities, negative monetary inputs, and unsafe arithmetic are rejected
   with domain errors.
 
@@ -51,11 +56,14 @@ must fit in `Number.MAX_SAFE_INTEGER`.
 
 ## Quote provenance
 
-The UI labels each premium as:
+The UI distinguishes underlying inputs from premiums:
 
-- **Theoretical**: model output from the current assumptions.
+- **User-entered observation**: a dated, local stock input that OptionsLab does
+  not fetch or verify. A stale warning describes its age at simulation time.
+- **Simulated quote**: deterministic local fictional underlying data.
+- **Theoretical premium**: model output from the current underlying and
+  assumptions, including an underlying that came from a user observation.
 - **Manual execution**: a user-entered simulation premium.
-- **Simulated quote**: the deterministic local market's theoretical/model quote.
 
 No MVP UI label claims that a quote came from a real exchange. Volatility is
 called assumed/model volatility unless it was genuinely inferred from an actual

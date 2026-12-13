@@ -272,9 +272,178 @@ describe('Dexie portfolio persistence', () => {
       throw new Error('The volatility trade fixture is incomplete.');
     }
     expect(
-      highView.quotes.find((quote) => quote.symbol === 'TECH')?.annualVolatility,
+      highView.quotes.filter((quote) => quote.symbol === 'TECH').at(-1)
+        ?.annualVolatility,
     ).toBe(0.45);
     expect(highBuy.premiumPerShareCents).toBeGreaterThan(lowBuy.premiumPerShareCents);
+  });
+
+  it('appends isolated manual stock observations and trades on the portfolio currency', async () => {
+    const { service } = createService('manual-observation-history');
+    const first = await service.createPortfolio({
+      name: 'USD observations',
+      timeMode: 'sandbox',
+      currency: 'USD',
+    });
+    const second = await service.createPortfolio({
+      name: 'Independent USD observations',
+      timeMode: 'sandbox',
+      currency: 'USD',
+    });
+    await service.addManualUnderlying({
+      portfolioId: first.portfolio.id,
+      symbol: 'AAPL',
+      name: 'Apple Inc.',
+      currency: 'USD',
+      priceCents: 18_000,
+      annualVolatility: 0.28,
+      asOfDate: '2027-01-01',
+    });
+    await service.advanceSandbox(first.portfolio.id, 1);
+    await service.recordManualObservation({
+      portfolioId: first.portfolio.id,
+      symbol: 'AAPL',
+      name: 'Apple Inc.',
+      currency: 'USD',
+      priceCents: 18_500,
+      annualVolatility: 0.3,
+      asOfDate: '2027-01-02',
+    });
+    await service.addManualUnderlying({
+      portfolioId: second.portfolio.id,
+      symbol: 'AAPL',
+      name: 'Apple Inc.',
+      currency: 'USD',
+      priceCents: 17_000,
+      annualVolatility: 0.35,
+      asOfDate: '2027-01-01',
+    });
+
+    await service.buyOption({
+      portfolioId: first.portfolio.id,
+      contract: {
+        id: 'AAPL:CALL:18000:2027-02-01:100',
+        underlyingSymbol: 'AAPL',
+        optionType: 'CALL',
+        strikeCents: 18_000,
+        expirationDate: '2027-02-01',
+        multiplier: 100,
+        currency: 'USD',
+      },
+      quantity: 1,
+    });
+
+    const firstView = await service.getPortfolioView(first.portfolio.id);
+    const secondView = await service.getPortfolioView(second.portfolio.id);
+    const firstHistory = firstView.quotes.filter((quote) => quote.symbol === 'AAPL');
+    const secondHistory = secondView.quotes.filter((quote) => quote.symbol === 'AAPL');
+    expect(first.portfolio.currency).toBe('USD');
+    expect(firstHistory.map((quote) => quote.priceCents)).toEqual([18_000, 18_500]);
+    expect(firstHistory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          observedAt: '2027-01-01T00:00:00.000Z',
+          currency: 'USD',
+          provenance: 'user-observation',
+        }),
+      ]),
+    );
+    expect(firstView.projection.positions).toHaveLength(1);
+    expect(
+      firstView.transactions.find((transaction) => transaction.type === 'BUY_TO_OPEN')
+        ?.executionPremiumSource,
+    ).toBe('theoretical');
+    expect(secondHistory).toHaveLength(1);
+    expect(secondHistory[0]?.priceCents).toBe(17_000);
+    expect(secondView.projection.positions).toHaveLength(0);
+  });
+
+  it('rejects manual stock currency mismatches without applying FX', async () => {
+    const { service } = createService('manual-currency-mismatch');
+    const created = await service.createPortfolio({
+      name: 'EUR only',
+      timeMode: 'sandbox',
+      currency: 'EUR',
+    });
+
+    await expect(
+      service.addManualUnderlying({
+        portfolioId: created.portfolio.id,
+        symbol: 'AAPL',
+        name: 'Apple Inc.',
+        currency: 'USD',
+        priceCents: 18_000,
+        annualVolatility: 0.3,
+        asOfDate: '2027-01-01',
+      }),
+    ).rejects.toThrow(/does not match portfolio currency.*no FX conversion/i);
+    const view = await service.getPortfolioView(created.portfolio.id);
+    expect(view.underlyings.some((underlying) => underlying.symbol === 'AAPL')).toBe(
+      false,
+    );
+  });
+
+  it('keeps same-day manual appends current and rejects an earlier as-of date', async () => {
+    const database = createOptionsLabDatabase('manual-same-day-observation');
+    databases.push(database);
+    const ids = ['same-day-portfolio', 'same-day-deposit', 'quote-z', 'quote-a'];
+    let idIndex = 0;
+    const service = new OptionsLabService(database, {
+      clock: new FixedClock('2027-01-01'),
+      now: () => '2027-01-01T12:00:00.000Z',
+      idFactory: () => {
+        const id = ids[idIndex];
+        idIndex += 1;
+        if (!id) {
+          throw new Error('The same-day observation fixture ran out of IDs.');
+        }
+        return id;
+      },
+    });
+    const created = await service.createPortfolio({
+      name: 'Same-day observations',
+      timeMode: 'sandbox',
+      currency: 'USD',
+    });
+    const input = {
+      portfolioId: created.portfolio.id,
+      symbol: 'AAPL',
+      name: 'Apple Inc.',
+      currency: 'USD' as const,
+      priceCents: 18_000,
+      annualVolatility: 0.28,
+      asOfDate: '2026-12-31',
+    };
+    await service.addManualUnderlying(input);
+    await service.recordManualObservation({
+      ...input,
+      priceCents: 18_250,
+      annualVolatility: 0.3,
+    });
+
+    const view = await service.getPortfolioView(created.portfolio.id);
+    const history = view.quotes.filter((quote) => quote.symbol === 'AAPL');
+    expect(history).toHaveLength(2);
+    expect(history.at(-1)).toMatchObject({
+      id: 'quote-a',
+      priceCents: 18_250,
+      date: '2026-12-31',
+      timestamp: '2027-01-01T12:00:00.001Z',
+    });
+
+    await expect(
+      service.recordManualObservation({
+        ...input,
+        asOfDate: '2026-12-30',
+      }),
+    ).rejects.toThrow(/cannot precede/i);
+    expect(
+      (await service.getPortfolioView(created.portfolio.id)).quotes.filter(
+        (quote) => quote.symbol === 'AAPL',
+      ),
+    ).toHaveLength(2);
+    const backup = await service.generateBackup();
+    expect(() => parseAndValidateBackup(backupToJson(backup))).not.toThrow();
   });
 });
 
@@ -478,12 +647,109 @@ describe('portable backups', () => {
     };
 
     const migrated = parseAndValidateBackup(JSON.stringify(legacy));
-    expect(migrated.schemaVersion).toBe(1);
+    expect(migrated.schemaVersion).toBe(2);
     expect(migrated.data.positions).toHaveLength(0);
     await service.importBackup(migrated);
     expect(
       (await service.getPortfolioView(created.portfolio.id)).projection.positions,
     ).toHaveLength(1);
+  });
+
+  it('migrates a schema-one backup with EUR fictional data defaults', async () => {
+    const { service } = createService('backup-v1-manual-defaults');
+    await service.createPortfolio({
+      name: 'Schema one',
+      timeMode: 'sandbox',
+    });
+    const backup = await service.generateBackup();
+    const legacy = structuredClone(backup) as unknown as Record<string, unknown>;
+    legacy.schemaVersion = 1;
+    const data = legacy.data;
+    if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+      throw new Error('The schema-one fixture is incomplete.');
+    }
+    const record = data as Record<string, unknown>;
+    const stripRows = (key: string, fields: string[]) => {
+      const rows = record[key];
+      if (Array.isArray(rows)) {
+        record[key] = rows.map((row: unknown) => {
+          if (typeof row !== 'object' || row === null || Array.isArray(row)) {
+            return row;
+          }
+          const mutable = { ...(row as Record<string, unknown>) };
+          for (const field of fields) {
+            delete mutable[field];
+          }
+          return mutable;
+        });
+      }
+    };
+    stripRows('underlyings', ['source', 'currency']);
+    stripRows('marketQuotes', ['provenance', 'currency', 'observedAt']);
+
+    const migrated = parseAndValidateBackup(JSON.stringify(legacy));
+    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.data.underlyings[0]).toMatchObject({
+      source: 'simulated',
+      currency: 'EUR',
+    });
+    expect(migrated.data.marketQuotes[0]).toMatchObject({
+      provenance: 'local-simulation',
+      currency: 'EUR',
+    });
+  });
+
+  it('restores manual observation history and provenance atomically', async () => {
+    const source = createService('manual-backup-source');
+    const target = createService('manual-backup-target');
+    const created = await source.service.createPortfolio({
+      name: 'Manual backup',
+      timeMode: 'sandbox',
+      currency: 'USD',
+    });
+    await source.service.addManualUnderlying({
+      portfolioId: created.portfolio.id,
+      symbol: 'MSFT',
+      name: 'Microsoft',
+      currency: 'USD',
+      priceCents: 42_000,
+      annualVolatility: 0.27,
+      asOfDate: '2027-01-01',
+    });
+    await source.service.advanceSandbox(created.portfolio.id, 1);
+    await source.service.recordManualObservation({
+      portfolioId: created.portfolio.id,
+      symbol: 'MSFT',
+      name: 'Microsoft Corporation',
+      currency: 'USD',
+      priceCents: 42_500,
+      annualVolatility: 0.29,
+      asOfDate: '2027-01-02',
+    });
+
+    const parsed = parseAndValidateBackup(
+      backupToJson(await source.service.generateBackup()),
+    );
+    await target.service.importBackup(parsed);
+    const restored = await target.service.getPortfolioView(created.portfolio.id);
+    const observations = restored.quotes.filter(
+      (quote) => quote.provenance === 'user-observation',
+    );
+    expect(restored.portfolio.currency).toBe('USD');
+    expect(observations).toHaveLength(2);
+    expect(observations.at(-1)).toMatchObject({
+      symbol: 'MSFT',
+      priceCents: 42_500,
+      date: '2027-01-02',
+      currency: 'USD',
+    });
+    expect(
+      restored.underlyings.find((underlying) => underlying.symbol === 'MSFT'),
+    ).toMatchObject({
+      source: 'manual',
+      name: 'Microsoft Corporation',
+      currency: 'USD',
+    });
   });
 });
 
@@ -522,5 +788,68 @@ describe('database migration', () => {
     expect(upgraded.verno).toBe(DATABASE_VERSION);
     expect(state?.portfolioId).toBe(created.portfolio.id);
     expect(state?.lastProcessedDate).toBe(created.portfolio.simulationDate);
+  });
+
+  it('adds source, currency, and provenance when upgrading schema version 2', async () => {
+    const name = 'optionslab-v2-manual-migration';
+    const legacy = new Dexie(name);
+    legacy.version(2).stores({
+      portfolios: 'id,status,timeMode,updatedAt',
+      transactions: 'id,portfolioId,timestamp,&[portfolioId+sequence],contract.id',
+      positions: 'id,portfolioId,contract.underlyingSymbol,contract.expirationDate',
+      underlyings: 'id,portfolioId,symbol,&[portfolioId+symbol]',
+      marketQuotes: 'id,portfolioId,symbol,date,&[portfolioId+symbol+date]',
+      dailySnapshots: 'id,portfolioId,date,&[portfolioId+date]',
+      journal: 'id,portfolioId,date,transactionId,positionId',
+      settings: 'key',
+      metadata: 'key',
+      simulationState: 'portfolioId',
+    });
+    await legacy.open();
+    const created = createExperiment({
+      id: 'legacy-v2-portfolio',
+      depositTransactionId: 'legacy-v2-deposit',
+      name: 'Legacy v2 portfolio',
+      startDate: '2027-01-01',
+      timestamp: '2027-01-01T00:00:00.000Z',
+    });
+    await legacy.table('portfolios').put(created.portfolio);
+    await legacy.table('transactions').put(created.deposit);
+    await legacy.table('simulationState').put(created.simulationState);
+    const legacyUnderlying = {
+      ...created.underlyings[0],
+    } as unknown as Record<string, unknown>;
+    delete legacyUnderlying.source;
+    delete legacyUnderlying.currency;
+    await legacy.table('underlyings').put(legacyUnderlying);
+    const legacyQuote = {
+      ...created.initialQuotes[0],
+    } as unknown as Record<string, unknown>;
+    delete legacyQuote.currency;
+    delete legacyQuote.provenance;
+    await legacy.table('marketQuotes').put(legacyQuote);
+    legacy.close();
+
+    const upgraded = createOptionsLabDatabase(name);
+    databases.push(upgraded);
+    await upgraded.open();
+    const migratedUnderlying = await upgraded.underlyings
+      .where('portfolioId')
+      .equals(created.portfolio.id)
+      .first();
+    const migratedQuote = await upgraded.marketQuotes
+      .where('portfolioId')
+      .equals(created.portfolio.id)
+      .first();
+
+    expect(upgraded.verno).toBe(DATABASE_VERSION);
+    expect(migratedUnderlying).toMatchObject({
+      source: 'simulated',
+      currency: 'EUR',
+    });
+    expect(migratedQuote).toMatchObject({
+      provenance: 'local-simulation',
+      currency: 'EUR',
+    });
   });
 });
