@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="OptionsLab">
+  <rect width="512" height="512" rx="112" fill="#08111f"/>
+  <path d="M96 380V132h72v248H96zm124 0V232h72v148h-72zm124 0V172h72v208h-72z" fill="#2dd4bf"/>
+  <path d="m88 220 130-94 86 54 116-92" fill="none" stroke="#f8fafc" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="420" cy="88" r="22" fill="#f59e0b"/>
+</svg>
