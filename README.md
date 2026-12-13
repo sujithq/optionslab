@@ -74,21 +74,33 @@ Start with [architecture.md](docs/architecture.md), then read:
 ## GitHub Pages and PWA paths
 
 The app uses hash routing, so screen navigation never requests nested paths from
-GitHub Pages. Production deployments set Vite's base path to `/optionslab/`.
+GitHub Pages. The deployment workflow obtains the effective `base_path` from
+the official `configure-pages` action, normalizes its trailing slash, and gives
+that same value to Vite, the generated PWA files, and production E2E tests.
 Manifest URLs, the generated service worker, static assets, and the PWA scope
-are derived from that base; local development uses `/`.
+therefore follow the Pages configuration automatically.
+
+When a Pages custom domain (CNAME) is configured, its site is served at `/`, so
+production URLs use the configured domain, for example
+`https://optionslab.quintelier.dev/`. Without a custom domain, repository Pages
+uses the project subpath `https://sujithq.github.io/optionslab/` with
+`base_path` set to `/optionslab/`. Changing the custom-domain setting and
+redeploying updates the build path; do not hardcode `BASE_PATH` for production.
+Local development defaults to `/`.
 
 GitHub Pages must use **Settings > Pages > Build and deployment > Source:
 GitHub Actions**. After the branch is merged to `main`, the deployment workflow
 can be run by a push to `main` or manually from **Actions > Deploy to GitHub
-Pages > Run workflow**. The expected URL is:
-
-`https://sujithq.github.io/optionslab/`
+Pages > Run workflow**. Configure or remove the CNAME under the Pages settings;
+the custom domain is owned by that Pages configuration rather than by the Vite
+build.
 
 The deployment workflow uses official `configure-pages`, `upload-pages-artifact`,
 and `deploy-pages` actions, grants only the permissions needed for Pages, and
-uploads `dist` as a Pages artifact. Service-worker updates never modify
-IndexedDB, so app updates preserve financial data.
+verifies the generated index, manifest, service worker, and precached assets
+against the configured base path before uploading `dist`. CI performs that
+verification and the E2E flow at both `/` and `/optionslab/`. Service-worker
+updates never modify IndexedDB, so app updates preserve financial data.
 
 ## Privacy and storage
 
